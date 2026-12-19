@@ -1,0 +1,36 @@
+# Build executables
+*.exe
+*.out
+*.vvp
+*.elf
+*.bin
+
+# Icarus outputs
+*.vcd
+sim/icarus/
+
+# Logs and waveforms
+*.log
+sim/logs/
+sim/waveforms/
+
+# Vivado generated files
+.Xil/
+*.jou
+*.pb
+*.dcp
+*.bit
+*.xsa
+*.wcfg
+xsim/
+XSim/
+xsim.dir/
+*.vdb
+vivado*.log
+vivado*.jou
+
+# General temporary outputs
+*.tmp
+*.bak
+*~
+
