@@ -54,3 +54,17 @@ Scope:
 - Phase 3 simulation script and waveform
 
 Phase 4 begins only after explicit user approval.
+
+## Phase 4
+
+STATUS: COMPLETE
+
+Scope:
+
+- Four-bank state and open-row tracking
+- Combinational request classification
+- Accepted ACTIVE/PRECHARGE command event updates
+- Directed and reference-model randomized verification
+- Phase 4 simulation script and waveform
+
+Phase 5 begins only after explicit user approval.

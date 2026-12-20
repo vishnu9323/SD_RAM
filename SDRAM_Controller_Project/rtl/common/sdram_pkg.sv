@@ -64,6 +64,14 @@ package sdram_pkg;
         BANK_ACTIVE = 1'b1
     } bank_state_t;
 
+    // Classification of a requested bank/row against the current bank record.
+    // Distinct names avoid colliding with BANK_IDLE in bank_state_t.
+    typedef enum logic [1:0] {
+        BANK_CLASS_IDLE       = 2'b00,
+        BANK_CLASS_ROW_HIT    = 2'b01,
+        BANK_CLASS_ROW_CONFLICT = 2'b10
+    } bank_request_result_t;
+
     // Section D: Shared controller state
     // Future scheduler/frontend modules may use these states to distinguish idle
     // and busy controller operation. This package does not implement an FSM.
