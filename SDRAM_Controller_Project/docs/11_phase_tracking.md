@@ -42,3 +42,15 @@ Scope:
 - Phase 2 simulation script and waveform
 
 Phase 3 begins only after explicit user approval.
+
+## Phase 3
+
+STATUS: COMPLETE
+
+Scope:
+
+- Combinational logical-address decoder
+- Independent directed, boundary, and random testbench
+- Phase 3 simulation script and waveform
+
+Phase 4 begins only after explicit user approval.

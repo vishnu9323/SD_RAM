@@ -1,0 +1,70 @@
+param()
+
+$ErrorActionPreference = "Stop"
+$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$projectRoot = (Resolve-Path (Join-Path $scriptDir "..\..")).Path
+$logDir = Join-Path $projectRoot "sim\logs"
+$buildDir = Join-Path $projectRoot "sim\icarus"
+$waveDir = Join-Path $projectRoot "sim\waveforms"
+
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
+New-Item -ItemType Directory -Force -Path $waveDir | Out-Null
+
+$package = Join-Path $projectRoot "rtl\common\sdram_pkg.sv"
+$decoder = Join-Path $projectRoot "rtl\frontend\sdram_address_decoder.sv"
+$testbench = Join-Path $projectRoot "tb\frontend\tb_sdram_address_decoder.sv"
+$vvpOutput = Join-Path $buildDir "phase3_address_decoder.vvp"
+$compileLog = Join-Path $logDir "phase3_compile.log"
+$simulationLog = Join-Path $logDir "phase3_simulation.log"
+
+foreach ($file in @($package, $decoder, $testbench)) {
+    if (-not (Test-Path -LiteralPath $file)) {
+        "FAIL: Required source file not found: $file" |
+            Out-File -FilePath $compileLog -Encoding ascii
+        Write-Error "Required source file not found: $file"
+        exit 2
+    }
+}
+
+$iverilog = Get-Command iverilog -ErrorAction SilentlyContinue
+$vvp = Get-Command vvp -ErrorAction SilentlyContinue
+if (-not $iverilog -or -not $vvp) {
+    "BLOCKED: Icarus Verilog or VVP is unavailable." |
+        Out-File -FilePath $compileLog -Encoding ascii
+    exit 127
+}
+
+$compileArgs = @(
+    "-g2012",
+    "-Wall",
+    "-s", "tb_sdram_address_decoder",
+    "-o", $vvpOutput,
+    $package,
+    $decoder,
+    $testbench
+)
+
+Push-Location $projectRoot
+try {
+    & $iverilog.Source @compileArgs *>&1 |
+        Out-File -FilePath $compileLog -Encoding ascii
+    $compileExit = $LASTEXITCODE
+    if ($compileExit -ne 0) {
+        Write-Error "Icarus compilation failed with exit status $compileExit"
+        exit $compileExit
+    }
+
+    & $vvp.Source $vvpOutput *>&1 |
+        Out-File -FilePath $simulationLog -Encoding ascii
+    $simulationExit = $LASTEXITCODE
+    if ($simulationExit -ne 0) {
+        Write-Error "Address decoder simulation failed with exit status $simulationExit"
+        exit $simulationExit
+    }
+} finally {
+    Pop-Location
+}
+
+Write-Output "PASS: Address decoder simulation completed successfully"
+exit 0
