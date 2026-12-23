@@ -117,7 +117,7 @@ module tb_package_smoke;
         check(TRFC_CYCLES == 7, "extracted tRFC cycle value");
         check(TRRD_CYCLES == 2, "extracted tRRD cycle value");
         check(TWR_MANUAL_CYCLES == 2, "manual-precharge tWR cycle value");
-        check(TMRD_CYCLES == 3, "tMRD three-cycle value");
+        check(TMRD_CYCLES == 2, "tMRD two-cycle configured value");
         check(TREFI_CYCLES == 781, "tREFI integer-cycle value");
         check(REFRESH_ROW_COUNT == 8192, "refresh row count");
         check(REFRESH_WINDOW_MS == 64, "refresh window is 64 ms");

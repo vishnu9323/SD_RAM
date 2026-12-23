@@ -116,7 +116,7 @@ No wait counter underflows because decrements stop at zero.
 - Power-up: 10,000 cycles
 - tRP: 2 cycles
 - tRFC: 7 cycles
-- tMRD: 3 cycles
+- tMRD: follows the current 2-cycle timing-package candidate. Earlier Phase 2 documentation recorded 3 cycles; approval and datasheet reconciliation remain pending.
 
 The values are parameter defaults. All counters are parameterized and use the approved Phase 1 timing package for tRP, tRFC, and tMRD.
 

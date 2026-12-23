@@ -68,3 +68,30 @@ Scope:
 - Phase 4 simulation script and waveform
 
 Phase 5 begins only after explicit user approval.
+
+## Phase 5
+
+STATUS: COMPLETE
+
+Scope:
+
+- Command timing legality controller
+- Command-history and write-completion tracking
+- tRAS maximum monitoring
+- Dedicated refresh-recovery status
+
+## Phase 6
+
+STATUS: COMPLETE
+
+Scope:
+
+- Command scheduler RTL
+- Initialization, host, refresh, and tRAS arbitration
+- Registered command handshake
+- Datapath start and host-response handshakes
+- Independent scheduler testbench and simulation script
+- Separate periodic refresh controller with valid/ready and service completion tracking
+- Real tRAS warning generation and all-state reset audit coverage
+- Refresh fallback, tRFC recovery, tRAS maintenance, and tREFI-deferred host recovery
+- See `PHASE_6_COMPLETION_REPORT.md` and `PHASE_6_POST_SIMULATION_AUDIT.md` for regression results and integration limits

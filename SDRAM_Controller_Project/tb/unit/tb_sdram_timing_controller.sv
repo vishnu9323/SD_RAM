@@ -32,6 +32,10 @@ module tb_sdram_timing_controller;
     logic [31:0] bank_active_age_vector;
     logic [31:0] bank_precharge_age_vector;
     logic [31:0] global_timing_age_vector;
+    logic [SDRAM_BANK_COUNT*14-1:0] bank_tras_max_age_vector;
+    logic [SDRAM_BANK_COUNT-1:0] bank_tras_max_warning;
+    logic [SDRAM_BANK_COUNT-1:0] bank_tras_max_deadline;
+    logic refresh_recovery_done;
 
     integer cycle_count;
     integer check_count;
@@ -59,7 +63,11 @@ module tb_sdram_timing_controller;
         .bank_active_vector(bank_active_vector),
         .bank_active_age_vector(bank_active_age_vector),
         .bank_precharge_age_vector(bank_precharge_age_vector),
-        .global_timing_age_vector(global_timing_age_vector)
+        .global_timing_age_vector(global_timing_age_vector),
+        .bank_tras_max_age_vector(bank_tras_max_age_vector),
+        .bank_tras_max_warning(bank_tras_max_warning),
+        .bank_tras_max_deadline(bank_tras_max_deadline),
+        .refresh_recovery_done(refresh_recovery_done)
     );
 
     initial begin
@@ -115,6 +123,25 @@ module tb_sdram_timing_controller;
         end
     endtask
 
+    task automatic wait_tras_max_age(input logic [1:0] bank,
+                                     input integer target);
+        integer elapsed;
+        begin
+            elapsed = 0;
+            while (bank_tras_max_age_vector[bank*14 +: 14] < target &&
+                   elapsed < target + 10) begin
+                @(posedge clk);
+                #1;
+                elapsed = elapsed + 1;
+            end
+            require(bank_tras_max_age_vector[bank*14 +: 14] == target,
+                    "tRAS maximum age reaches requested boundary",
+                    $sformatf("age=%0d", target),
+                    $sformatf("age=%0d", bank_tras_max_age_vector[bank*14 +: 14]),
+                    bank, COMMAND_NOP, elapsed);
+        end
+    endtask
+
     task automatic wait_global_age(input integer offset,
                                    input integer target);
         begin
@@ -156,6 +183,9 @@ module tb_sdram_timing_controller;
                     2'd0, proposed_command, 0);
             require(violation_code == VIOL_NONE,
                     test_name, "no violation with no query", $sformatf("code=%0d", violation_code),
+                    2'd0, proposed_command, 0);
+            require(refresh_recovery_done === 1'b0,
+                    test_name, "refresh recovery reset", "refresh_recovery_done=0",
                     2'd0, proposed_command, 0);
             repeat (2) @(posedge clk);
             @(negedge clk);
@@ -639,14 +669,28 @@ module tb_sdram_timing_controller;
                     VIOL_NONE, 2);
         end_query();
         accept_command(COMMAND_AUTO_REFRESH, 2'd0, 13'd0);
+        require(refresh_recovery_done === 1'b0,
+                "refresh recovery starts low", "low at accepted AUTO REFRESH",
+                $sformatf("refresh_recovery_done=%b", refresh_recovery_done),
+                2'd0, COMMAND_AUTO_REFRESH, 0);
         set_query(COMMAND_LOAD_MODE, 2'd0, 13'h022);
         check_query("LOAD MODE before tRFC", 1'b0, VIOL_T_RFC, 0);
         end_query();
         wait_cycles(6);
+        #1;
+        require(refresh_recovery_done === 1'b0,
+                "refresh recovery remains low at tRFC-1", "low at age 6",
+                $sformatf("refresh_recovery_done=%b", refresh_recovery_done),
+                2'd0, COMMAND_AUTO_REFRESH, 6);
         set_query(COMMAND_LOAD_MODE, 2'd0, 13'h022);
         check_query("LOAD MODE before exact tRFC", 1'b0, VIOL_T_RFC, 6);
         end_query();
         wait_cycles(1);
+        #1;
+        require(refresh_recovery_done === 1'b1,
+                "refresh recovery asserts at tRFC", "high at age 7",
+                $sformatf("refresh_recovery_done=%b", refresh_recovery_done),
+                2'd0, COMMAND_AUTO_REFRESH, 7);
         set_query(COMMAND_LOAD_MODE, 2'd0, 13'h022);
         check_query("LOAD MODE at tRFC", 1'b1, VIOL_NONE, 7);
         end_query();
@@ -720,6 +764,66 @@ module tb_sdram_timing_controller;
                     1'b1, VIOL_NONE, TREFI_CYCLES + 1);
         end_query();
         accept_command(COMMAND_AUTO_REFRESH, 2'd0, 13'd0);
+
+        // Per-bank tRAS maximum warning and deadline boundaries. Bank 1 is
+        // activated two cycles after bank 0 so the status must remain
+        // independent even while both banks approach their limits.
+        reset_dut("reset before tRAS maximum status scenario");
+        initialization_done = 1'b1;
+        accept_command(COMMAND_ACTIVE, 2'd0, 13'd0);
+        wait_cycles(TRRD_CYCLES);
+        accept_command(COMMAND_ACTIVE, 2'd1, 13'd0);
+        wait_tras_max_age(2'd0, 11_991);
+        require(bank_tras_max_warning === 4'b0000 &&
+                bank_tras_max_deadline === 4'b0000,
+                "tRAS warning is low one cycle before its 8-cycle lead boundary",
+                "warning=0 deadline=0",
+                $sformatf("warning=%b deadline=%b", bank_tras_max_warning,
+                          bank_tras_max_deadline),
+                2'd0, COMMAND_ACTIVE, 11_991);
+        wait_tras_max_age(2'd0, 11_992);
+        require(bank_tras_max_warning === 4'b0001 &&
+                bank_tras_max_deadline === 4'b0000,
+                "bank 0 warning asserts at age 11,992 independently",
+                "warning=0001 deadline=0000",
+                $sformatf("warning=%b deadline=%b", bank_tras_max_warning,
+                          bank_tras_max_deadline),
+                2'd0, COMMAND_ACTIVE, 11_992);
+        wait_tras_max_age(2'd1, 11_992);
+        require(bank_tras_max_warning === 4'b0011 &&
+                bank_tras_max_deadline === 4'b0000,
+                "bank 1 warning asserts at its own age boundary",
+                "warning=0011 deadline=0000",
+                $sformatf("warning=%b deadline=%b", bank_tras_max_warning,
+                          bank_tras_max_deadline),
+                2'd1, COMMAND_ACTIVE, 11_992);
+        wait_tras_max_age(2'd0, 12_000);
+        require(bank_tras_max_warning === 4'b0011 &&
+                bank_tras_max_deadline === 4'b0001,
+                "bank 0 deadline asserts at age 12,000 before bank 1",
+                "warning=0011 deadline=0001",
+                $sformatf("warning=%b deadline=%b", bank_tras_max_warning,
+                          bank_tras_max_deadline),
+                2'd0, COMMAND_ACTIVE, 12_000);
+        wait_tras_max_age(2'd1, 12_000);
+        require(bank_tras_max_deadline === 4'b0011,
+                "both bank deadlines assert independently at 12,000 cycles",
+                "deadline=0011",
+                $sformatf("deadline=%b", bank_tras_max_deadline),
+                2'd1, COMMAND_ACTIVE, 12_000);
+        set_query(COMMAND_PRECHARGE, 2'd0, 13'h0400);
+        check_query("PRECHARGE ALL remains legal at tRAS maximum deadline",
+                    1'b1, VIOL_NONE, 12_000);
+        end_query();
+        accept_command(COMMAND_PRECHARGE, 2'd0, 13'h0400);
+        #1;
+        require(bank_tras_max_warning === 4'b0000 &&
+                bank_tras_max_deadline === 4'b0000,
+                "accepted PRECHARGE ALL clears all tRAS maximum status",
+                "warning=0000 deadline=0000",
+                $sformatf("warning=%b deadline=%b", bank_tras_max_warning,
+                          bank_tras_max_deadline),
+                2'd0, COMMAND_PRECHARGE, 0);
 
         // Independent randomized accepted-command sequences.
         for (random_index = 0; random_index < RANDOM_COUNT; random_index = random_index + 1) begin

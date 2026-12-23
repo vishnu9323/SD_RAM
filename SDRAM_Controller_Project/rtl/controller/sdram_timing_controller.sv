@@ -32,7 +32,8 @@ module sdram_timing_controller (
     output logic [31:0]                  global_timing_age_vector,
     output logic [SDRAM_BANK_COUNT*14-1:0] bank_tras_max_age_vector,
     output logic [SDRAM_BANK_COUNT-1:0]  bank_tras_max_warning,
-    output logic [SDRAM_BANK_COUNT-1:0]  bank_tras_max_deadline
+    output logic [SDRAM_BANK_COUNT-1:0]  bank_tras_max_deadline,
+    output logic                         refresh_recovery_done
 );
 
     localparam int unsigned AGE_WIDTH = 8;
@@ -40,6 +41,13 @@ module sdram_timing_controller (
     localparam int unsigned TRAS_MAX_AGE_WIDTH = 14;
     localparam int unsigned TRAS_MAX_CYCLES =
         (TRAS_MAX_NS * 1000 + TARGET_CLOCK_PERIOD_PS - 1) / TARGET_CLOCK_PERIOD_PS;
+    // Candidate warning lead only. This is NOT a guaranteed safety margin:
+    // the external datapath has no bounded-start/completion contract yet.
+    localparam int unsigned TRAS_WARNING_LEAD_CYCLES = 8;
+    localparam int unsigned TRAS_WARNING_CYCLES =
+        (TRAS_MAX_CYCLES > TRAS_WARNING_LEAD_CYCLES)
+            ? TRAS_MAX_CYCLES - TRAS_WARNING_LEAD_CYCLES
+            : 0;
     localparam logic [TRAS_MAX_AGE_WIDTH-1:0] TRAS_MAX_AGE_SATURATION = 14'h3FFF;
 
     logic bank_active [0:SDRAM_BANK_COUNT-1];
@@ -74,9 +82,10 @@ module sdram_timing_controller (
 
     logic [9:0] refresh_deadline_age;
 
-    integer bank_index;
+    integer comb_bank_index;
+    integer sequential_bank_index;
 
-    always_comb begin
+    always @(*) begin
         command_allowed = 1'b0;
         timing_violation = 1'b0;
         violation_code = VIOL_NONE;
@@ -88,17 +97,22 @@ module sdram_timing_controller (
         bank_tras_max_age_vector = '0;
         bank_tras_max_warning = '0;
         bank_tras_max_deadline = '0;
+        refresh_recovery_done = 1'b0;
 
-        for (bank_index = 0; bank_index < SDRAM_BANK_COUNT; bank_index = bank_index + 1) begin
-            bank_active_vector[bank_index] = bank_active[bank_index];
-            bank_active_age_vector[bank_index*8 +: 8] = bank_active_age[bank_index];
-            bank_precharge_age_vector[bank_index*8 +: 8] = bank_precharge_age[bank_index];
-            bank_tras_max_age_vector[bank_index*TRAS_MAX_AGE_WIDTH +: TRAS_MAX_AGE_WIDTH] =
-                bank_tras_max_age[bank_index];
-            bank_tras_max_warning[bank_index] = bank_active[bank_index] &&
-                bank_tras_max_age[bank_index] >= TRAS_MAX_CYCLES - 1;
-            bank_tras_max_deadline[bank_index] = bank_active[bank_index] &&
-                bank_tras_max_age[bank_index] >= TRAS_MAX_CYCLES;
+        if (global_refresh_age_valid &&
+            global_refresh_age >= TRFC_CYCLES)
+            refresh_recovery_done = 1'b1;
+
+        for (comb_bank_index = 0; comb_bank_index < SDRAM_BANK_COUNT; comb_bank_index = comb_bank_index + 1) begin
+            bank_active_vector[comb_bank_index] = bank_active[comb_bank_index];
+            bank_active_age_vector[comb_bank_index*8 +: 8] = bank_active_age[comb_bank_index];
+            bank_precharge_age_vector[comb_bank_index*8 +: 8] = bank_precharge_age[comb_bank_index];
+            bank_tras_max_age_vector[comb_bank_index*TRAS_MAX_AGE_WIDTH +: TRAS_MAX_AGE_WIDTH] =
+                bank_tras_max_age[comb_bank_index];
+            bank_tras_max_warning[comb_bank_index] = bank_active[comb_bank_index] &&
+                bank_tras_max_age[comb_bank_index] >= TRAS_WARNING_CYCLES;
+            bank_tras_max_deadline[comb_bank_index] = bank_active[comb_bank_index] &&
+                bank_tras_max_age[comb_bank_index] >= TRAS_MAX_CYCLES;
         end
 
         global_timing_age_vector[7:0] = global_active_age;
@@ -172,23 +186,23 @@ module sdram_timing_controller (
 
                     COMMAND_PRECHARGE: begin
                         if (proposed_address[10]) begin
-                            for (bank_index = 0;
-                                 bank_index < SDRAM_BANK_COUNT;
-                                 bank_index = bank_index + 1) begin
-                                if (violation_code == VIOL_NONE && bank_active[bank_index]) begin
-                                    if (!bank_active_age_valid[bank_index] ||
-                                        bank_active_age[bank_index] < TRAS_MIN_CYCLES) begin
+                            for (comb_bank_index = 0;
+                                 comb_bank_index < SDRAM_BANK_COUNT;
+                                 comb_bank_index = comb_bank_index + 1) begin
+                                if (violation_code == VIOL_NONE && bank_active[comb_bank_index]) begin
+                                    if (!bank_active_age_valid[comb_bank_index] ||
+                                        bank_active_age[comb_bank_index] < TRAS_MIN_CYCLES) begin
                                         violation_code = VIOL_T_RAS;
-                                        violation_bank = bank_index[1:0];
-                                    end else if (bank_write_pending[bank_index] ||
-                                                 (bank_write_data_valid[bank_index] &&
-                                                  bank_write_data_age[bank_index] < TWR_MANUAL_CYCLES)) begin
+                                        violation_bank = comb_bank_index[1:0];
+                                    end else if (bank_write_pending[comb_bank_index] ||
+                                                 (bank_write_data_valid[comb_bank_index] &&
+                                                  bank_write_data_age[comb_bank_index] < TWR_MANUAL_CYCLES)) begin
                                         violation_code = VIOL_T_WR;
-                                        violation_bank = bank_index[1:0];
-                                    end else if (bank_read_age_valid[bank_index] &&
-                                                 bank_read_age[bank_index] < TREAD_PRECHARGE_CYCLES) begin
+                                        violation_bank = comb_bank_index[1:0];
+                                    end else if (bank_read_age_valid[comb_bank_index] &&
+                                                 bank_read_age[comb_bank_index] < TREAD_PRECHARGE_CYCLES) begin
                                         violation_code = VIOL_READ_PRECHARGE;
-                                        violation_bank = bank_index[1:0];
+                                        violation_bank = comb_bank_index[1:0];
                                     end
                                 end
                             end
@@ -214,33 +228,33 @@ module sdram_timing_controller (
                     end
 
                     COMMAND_AUTO_REFRESH: begin
-                        for (bank_index = 0;
-                             bank_index < SDRAM_BANK_COUNT;
-                             bank_index = bank_index + 1) begin
-                            if (violation_code == VIOL_NONE && bank_active[bank_index]) begin
+                        for (comb_bank_index = 0;
+                             comb_bank_index < SDRAM_BANK_COUNT;
+                             comb_bank_index = comb_bank_index + 1) begin
+                            if (violation_code == VIOL_NONE && bank_active[comb_bank_index]) begin
                                 violation_code = VIOL_BANK_NOT_IDLE;
-                                violation_bank = bank_index[1:0];
+                                violation_bank = comb_bank_index[1:0];
                             end else if (violation_code == VIOL_NONE &&
-                                         bank_precharge_age_valid[bank_index] &&
-                                         bank_precharge_age[bank_index] < TRP_CYCLES) begin
+                                         bank_precharge_age_valid[comb_bank_index] &&
+                                         bank_precharge_age[comb_bank_index] < TRP_CYCLES) begin
                                 violation_code = VIOL_T_RP;
-                                violation_bank = bank_index[1:0];
+                                violation_bank = comb_bank_index[1:0];
                             end
                         end
                     end
 
                     COMMAND_LOAD_MODE: begin
-                        for (bank_index = 0;
-                             bank_index < SDRAM_BANK_COUNT;
-                             bank_index = bank_index + 1) begin
-                            if (violation_code == VIOL_NONE && bank_active[bank_index]) begin
+                        for (comb_bank_index = 0;
+                             comb_bank_index < SDRAM_BANK_COUNT;
+                             comb_bank_index = comb_bank_index + 1) begin
+                            if (violation_code == VIOL_NONE && bank_active[comb_bank_index]) begin
                                 violation_code = VIOL_BANK_NOT_IDLE;
-                                violation_bank = bank_index[1:0];
+                                violation_bank = comb_bank_index[1:0];
                             end else if (violation_code == VIOL_NONE &&
-                                         bank_precharge_age_valid[bank_index] &&
-                                         bank_precharge_age[bank_index] < TRP_CYCLES) begin
+                                         bank_precharge_age_valid[comb_bank_index] &&
+                                         bank_precharge_age[comb_bank_index] < TRP_CYCLES) begin
                                 violation_code = VIOL_T_RP;
-                                violation_bank = bank_index[1:0];
+                                violation_bank = comb_bank_index[1:0];
                             end
                         end
                     end
@@ -263,20 +277,20 @@ module sdram_timing_controller (
 
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
-            for (bank_index = 0; bank_index < SDRAM_BANK_COUNT; bank_index = bank_index + 1) begin
-                bank_active[bank_index] <= 1'b0;
-                bank_active_age[bank_index] <= 8'd0;
-                bank_active_age_valid[bank_index] <= 1'b0;
-                bank_tras_max_age[bank_index] <= '0;
-                bank_precharge_age[bank_index] <= 8'd0;
-                bank_precharge_age_valid[bank_index] <= 1'b0;
-                bank_read_age[bank_index] <= 8'd0;
-                bank_read_age_valid[bank_index] <= 1'b0;
-                bank_write_age[bank_index] <= 8'd0;
-                bank_write_age_valid[bank_index] <= 1'b0;
-                bank_write_data_age[bank_index] <= 8'd0;
-                bank_write_data_valid[bank_index] <= 1'b0;
-                bank_write_pending[bank_index] <= 1'b0;
+            for (sequential_bank_index = 0; sequential_bank_index < SDRAM_BANK_COUNT; sequential_bank_index = sequential_bank_index + 1) begin
+                bank_active[sequential_bank_index] <= 1'b0;
+                bank_active_age[sequential_bank_index] <= 8'd0;
+                bank_active_age_valid[sequential_bank_index] <= 1'b0;
+                bank_tras_max_age[sequential_bank_index] <= '0;
+                bank_precharge_age[sequential_bank_index] <= 8'd0;
+                bank_precharge_age_valid[sequential_bank_index] <= 1'b0;
+                bank_read_age[sequential_bank_index] <= 8'd0;
+                bank_read_age_valid[sequential_bank_index] <= 1'b0;
+                bank_write_age[sequential_bank_index] <= 8'd0;
+                bank_write_age_valid[sequential_bank_index] <= 1'b0;
+                bank_write_data_age[sequential_bank_index] <= 8'd0;
+                bank_write_data_valid[sequential_bank_index] <= 1'b0;
+                bank_write_pending[sequential_bank_index] <= 1'b0;
             end
 
             global_active_age <= 8'd0;
@@ -288,30 +302,30 @@ module sdram_timing_controller (
             global_mrd_age_valid <= 1'b0;
             refresh_deadline_age <= 10'd0;
         end else begin
-            for (bank_index = 0; bank_index < SDRAM_BANK_COUNT; bank_index = bank_index + 1) begin
-                if (bank_active_age_valid[bank_index] &&
-                    bank_active_age[bank_index] != AGE_SATURATION)
-                    bank_active_age[bank_index] <= bank_active_age[bank_index] + 8'd1;
+            for (sequential_bank_index = 0; sequential_bank_index < SDRAM_BANK_COUNT; sequential_bank_index = sequential_bank_index + 1) begin
+                if (bank_active_age_valid[sequential_bank_index] &&
+                    bank_active_age[sequential_bank_index] != AGE_SATURATION)
+                    bank_active_age[sequential_bank_index] <= bank_active_age[sequential_bank_index] + 8'd1;
 
-                if (bank_active[bank_index] &&
-                    bank_tras_max_age[bank_index] != TRAS_MAX_AGE_SATURATION)
-                    bank_tras_max_age[bank_index] <= bank_tras_max_age[bank_index] + 1'b1;
+                if (bank_active[sequential_bank_index] &&
+                    bank_tras_max_age[sequential_bank_index] != TRAS_MAX_AGE_SATURATION)
+                    bank_tras_max_age[sequential_bank_index] <= bank_tras_max_age[sequential_bank_index] + 1'b1;
 
-                if (bank_precharge_age_valid[bank_index] &&
-                    bank_precharge_age[bank_index] != AGE_SATURATION)
-                    bank_precharge_age[bank_index] <= bank_precharge_age[bank_index] + 8'd1;
+                if (bank_precharge_age_valid[sequential_bank_index] &&
+                    bank_precharge_age[sequential_bank_index] != AGE_SATURATION)
+                    bank_precharge_age[sequential_bank_index] <= bank_precharge_age[sequential_bank_index] + 8'd1;
 
-                if (bank_read_age_valid[bank_index] &&
-                    bank_read_age[bank_index] != AGE_SATURATION)
-                    bank_read_age[bank_index] <= bank_read_age[bank_index] + 8'd1;
+                if (bank_read_age_valid[sequential_bank_index] &&
+                    bank_read_age[sequential_bank_index] != AGE_SATURATION)
+                    bank_read_age[sequential_bank_index] <= bank_read_age[sequential_bank_index] + 8'd1;
 
-                if (bank_write_age_valid[bank_index] &&
-                    bank_write_age[bank_index] != AGE_SATURATION)
-                    bank_write_age[bank_index] <= bank_write_age[bank_index] + 8'd1;
+                if (bank_write_age_valid[sequential_bank_index] &&
+                    bank_write_age[sequential_bank_index] != AGE_SATURATION)
+                    bank_write_age[sequential_bank_index] <= bank_write_age[sequential_bank_index] + 8'd1;
 
-                if (bank_write_data_valid[bank_index] &&
-                    bank_write_data_age[bank_index] != AGE_SATURATION)
-                    bank_write_data_age[bank_index] <= bank_write_data_age[bank_index] + 8'd1;
+                if (bank_write_data_valid[sequential_bank_index] &&
+                    bank_write_data_age[sequential_bank_index] != AGE_SATURATION)
+                    bank_write_data_age[sequential_bank_index] <= bank_write_data_age[sequential_bank_index] + 8'd1;
             end
 
             if (global_active_age_valid && global_active_age != AGE_SATURATION)
@@ -361,17 +375,17 @@ module sdram_timing_controller (
 
                     COMMAND_PRECHARGE: begin
                         if (accepted_address[10]) begin
-                            for (bank_index = 0;
-                                 bank_index < SDRAM_BANK_COUNT;
-                                 bank_index = bank_index + 1) begin
-                                bank_active[bank_index] <= 1'b0;
-                                bank_tras_max_age[bank_index] <= '0;
-                                bank_precharge_age[bank_index] <= 8'd0;
-                                bank_precharge_age_valid[bank_index] <= 1'b1;
-                                bank_read_age_valid[bank_index] <= 1'b0;
-                                bank_write_age_valid[bank_index] <= 1'b0;
-                                bank_write_data_valid[bank_index] <= 1'b0;
-                                bank_write_pending[bank_index] <= 1'b0;
+                               for (sequential_bank_index = 0;
+                                   sequential_bank_index < SDRAM_BANK_COUNT;
+                                   sequential_bank_index = sequential_bank_index + 1) begin
+                                  bank_active[sequential_bank_index] <= 1'b0;
+                                  bank_tras_max_age[sequential_bank_index] <= '0;
+                                  bank_precharge_age[sequential_bank_index] <= 8'd0;
+                                  bank_precharge_age_valid[sequential_bank_index] <= 1'b1;
+                                  bank_read_age_valid[sequential_bank_index] <= 1'b0;
+                                  bank_write_age_valid[sequential_bank_index] <= 1'b0;
+                                  bank_write_data_valid[sequential_bank_index] <= 1'b0;
+                                  bank_write_pending[sequential_bank_index] <= 1'b0;
                             end
                         end else begin
                             bank_active[accepted_bank] <= 1'b0;
@@ -389,17 +403,17 @@ module sdram_timing_controller (
                         global_refresh_age <= 8'd0;
                         global_refresh_age_valid <= 1'b1;
                         refresh_deadline_age <= 10'd0;
-                        for (bank_index = 0;
-                             bank_index < SDRAM_BANK_COUNT;
-                             bank_index = bank_index + 1) begin
-                            bank_active[bank_index] <= 1'b0;
-                            bank_tras_max_age[bank_index] <= '0;
-                            bank_precharge_age[bank_index] <= 8'd0;
-                            bank_precharge_age_valid[bank_index] <= 1'b1;
-                            bank_read_age_valid[bank_index] <= 1'b0;
-                            bank_write_age_valid[bank_index] <= 1'b0;
-                            bank_write_data_valid[bank_index] <= 1'b0;
-                            bank_write_pending[bank_index] <= 1'b0;
+                            for (sequential_bank_index = 0;
+                                sequential_bank_index < SDRAM_BANK_COUNT;
+                                sequential_bank_index = sequential_bank_index + 1) begin
+                               bank_active[sequential_bank_index] <= 1'b0;
+                               bank_tras_max_age[sequential_bank_index] <= '0;
+                               bank_precharge_age[sequential_bank_index] <= 8'd0;
+                               bank_precharge_age_valid[sequential_bank_index] <= 1'b1;
+                               bank_read_age_valid[sequential_bank_index] <= 1'b0;
+                               bank_write_age_valid[sequential_bank_index] <= 1'b0;
+                               bank_write_data_valid[sequential_bank_index] <= 1'b0;
+                               bank_write_pending[sequential_bank_index] <= 1'b0;
                         end
                     end
 

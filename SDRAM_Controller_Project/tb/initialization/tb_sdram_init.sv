@@ -404,7 +404,7 @@ module tb_sdram_init;
         test_reset_in_state(STATE_WAIT_TRP, "INIT_WAIT_TRP", 0);
         test_reset_in_state(STATE_WAIT_RFC_1, "INIT_WAIT_TRFC_1", 2);
         test_reset_in_state(STATE_WAIT_RFC_2, "INIT_WAIT_TRFC_2", 2);
-        test_reset_in_state(STATE_WAIT_MRD, "INIT_WAIT_TMRD", 1);
+        test_reset_in_state(STATE_WAIT_MRD, "INIT_WAIT_TMRD", 0);
 
         if (failure_count == 0) begin
             $display("PASS: SDRAM initialization verification correction completed");

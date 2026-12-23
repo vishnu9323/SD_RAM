@@ -1,0 +1,583 @@
+`timescale 1ns/1ps
+
+import sdram_pkg::*;
+import sdram_timing_pkg::*;
+
+// Phase 6 is the sole command-source arbiter. The command-present state and
+// pending_* registers form a one-entry command lock under downstream stalls.
+module sdram_command_scheduler (
+    input  logic                             clk,
+    input  logic                             reset_n,
+    input  host_request_t                    host_request,
+    output host_response_t                   host_response,
+
+    input  logic                             initialization_done,
+    input  logic                             init_cmd_valid,
+    input  sdram_command_t                   init_command,
+    input  logic [SDRAM_BANK_ADDR_WIDTH-1:0] init_bank,
+    input  logic [SDRAM_ADDR_PIN_WIDTH-1:0]  init_address,
+    output logic                             init_cmd_ready,
+
+    input  logic                             host_timing_approved,
+    input  logic                             refresh_timing_approved,
+    input  logic                             maintenance_timing_approved,
+
+    input  logic                             refresh_req_valid,
+    output logic                             refresh_req_ready,
+    output logic                             refresh_service_done,
+
+    output logic                             cmd_valid,
+    input  logic                             cmd_ready,
+    output sdram_command_t                   cmd_command,
+    output logic [SDRAM_BANK_ADDR_WIDTH-1:0] cmd_bank,
+    output logic [SDRAM_ADDR_PIN_WIDTH-1:0]  cmd_address,
+
+    output logic                             dp_start_valid,
+    input  logic                             dp_start_ready,
+    output logic                             dp_is_write,
+    output logic [HOST_WRITE_DATA_WIDTH-1:0] dp_write_data,
+    output logic [HOST_WRITE_STROBE_WIDTH-1:0] dp_write_strobe,
+    output logic [SDRAM_BANK_ADDR_WIDTH-1:0] dp_bank,
+    output logic [SDRAM_COLUMN_ADDR_WIDTH-1:0] dp_column,
+    input  logic                             dp_done,
+    input  logic [HOST_READ_DATA_WIDTH-1:0]  dp_read_data,
+    input  logic                             dp_error,
+    input  logic                             dp_write_burst_complete,
+
+    output logic [3:0]                       scheduler_state,
+    output logic                             timing_violation,
+    output timing_violation_t                violation_code,
+    output logic [SDRAM_BANK_ADDR_WIDTH-1:0] violation_bank
+);
+
+    typedef enum logic [3:0] {
+        SCH_ARBITRATE          = 4'd0,
+        SCH_COMMAND_PRESENT    = 4'd1,
+        SCH_HOST_CLASSIFY      = 4'd2,
+        SCH_HOST_PRE_QUERY     = 4'd3,
+        SCH_HOST_ACTIVE_QUERY  = 4'd4,
+        SCH_HOST_COLUMN_QUERY  = 4'd5,
+        SCH_DP_START           = 4'd6,
+        SCH_DP_WAIT            = 4'd7,
+        SCH_HOST_RESPONSE      = 4'd8,
+        SCH_REFRESH_PRE_QUERY  = 4'd9,
+        SCH_REFRESH_BANK_SCAN  = 4'd10,
+        SCH_REFRESH_WAIT_IDLE  = 4'd11,
+        SCH_REFRESH_AUTO_QUERY = 4'd12,
+        SCH_REFRESH_RECOVERY   = 4'd13,
+        SCH_TRAS_PRE_QUERY     = 4'd14,
+        SCH_RESERVED           = 4'd15
+    } scheduler_state_t;
+
+    // The action says where the scheduler goes after the locked command fires.
+    typedef enum logic [3:0] {
+        ACTION_NONE             = 4'd0,
+        ACTION_INIT              = 4'd1,
+        ACTION_HOST_PRECHARGE    = 4'd2,
+        ACTION_HOST_ACTIVE       = 4'd3,
+        ACTION_HOST_COLUMN       = 4'd4,
+        ACTION_REFRESH_PRE_ALL   = 4'd5,
+        ACTION_REFRESH_PRE_BANK  = 4'd6,
+        ACTION_REFRESH_AUTO      = 4'd7,
+        ACTION_TRAS_PRECHARGE    = 4'd8
+    } command_action_t;
+
+    scheduler_state_t state;
+    command_action_t pending_action;
+    sdram_command_t pending_command;
+    logic [SDRAM_BANK_ADDR_WIDTH-1:0] pending_bank;
+    logic [SDRAM_ADDR_PIN_WIDTH-1:0] pending_address;
+
+    host_request_t stored_host;
+    logic host_active;
+    logic refresh_pending;
+    logic refresh_service_done_reg;
+    logic [SDRAM_BANK_ADDR_WIDTH-1:0] scan_bank;
+    logic [SDRAM_BANK_ADDR_WIDTH-1:0] tras_bank;
+    logic [HOST_READ_DATA_WIDTH-1:0] response_data;
+    logic response_error;
+
+    logic decode_valid;
+    logic [SDRAM_BANK_ADDR_WIDTH-1:0] decoded_bank;
+    logic [SDRAM_ROW_ADDR_WIDTH-1:0] decoded_row;
+    logic [SDRAM_COLUMN_ADDR_WIDTH-1:0] decoded_column;
+
+    logic bank_request_valid;
+    logic [SDRAM_BANK_ADDR_WIDTH-1:0] bank_request_bank;
+    logic [SDRAM_ROW_ADDR_WIDTH-1:0] bank_request_row;
+    logic bank_result_valid;
+    bank_request_result_t bank_result;
+    logic [SDRAM_BANK_COUNT-1:0] bank_active_vector;
+    logic [SDRAM_BANK_COUNT*SDRAM_ROW_ADDR_WIDTH-1:0] bank_open_rows;
+
+    logic [SDRAM_BANK_COUNT-1:0] tras_warning;
+    logic [SDRAM_BANK_COUNT-1:0] tras_deadline;
+    logic [SDRAM_BANK_COUNT*14-1:0] tras_age_vector;
+
+    logic timing_command_allowed;
+    timing_violation_t timing_code;
+    logic [SDRAM_BANK_ADDR_WIDTH-1:0] timing_violation_bank;
+    logic timing_refresh_recovery_done;
+
+    logic timing_query_valid;
+    sdram_command_t timing_proposed_command;
+    logic [SDRAM_BANK_ADDR_WIDTH-1:0] timing_proposed_bank;
+    logic [SDRAM_ADDR_PIN_WIDTH-1:0] timing_proposed_address;
+
+    logic command_fire;
+    logic refresh_all_active;
+    logic refresh_request_accept;
+    logic bank_specific_precharge_violation;
+    logic global_timing_wait;
+    integer bank_index;
+
+    sdram_address_decoder decoder (
+        .address_valid(host_active),
+        .logical_address(stored_host.address),
+        .decode_valid(decode_valid),
+        .bank_address(decoded_bank),
+        .row_address(decoded_row),
+        .column_address(decoded_column)
+    );
+
+    sdram_bank_manager bank_manager (
+        .clk(clk),
+        .reset_n(reset_n),
+        .request_valid(bank_request_valid),
+        .request_bank(bank_request_bank),
+        .request_row(bank_request_row),
+        .command_accepted(command_fire),
+        .accepted_command(cmd_command),
+        .accepted_bank(cmd_bank),
+        .accepted_address(cmd_address),
+        .request_result_valid(bank_result_valid),
+        .request_result(bank_result),
+        .selected_bank_state(),
+        .selected_open_row(),
+        .selected_bank_active(),
+        .bank_active_vector(bank_active_vector),
+        .bank_open_rows(bank_open_rows)
+    );
+
+    sdram_timing_controller timing_controller (
+        .clk(clk),
+        .reset_n(reset_n),
+        .initialization_done(initialization_done),
+        .query_valid(timing_query_valid),
+        .proposed_command(timing_proposed_command),
+        .proposed_bank(timing_proposed_bank),
+        .proposed_address(timing_proposed_address),
+        .command_accepted(command_fire),
+        .accepted_command(cmd_command),
+        .accepted_bank(cmd_bank),
+        .accepted_address(cmd_address),
+        .write_burst_complete(dp_write_burst_complete),
+        .write_burst_bank(dp_bank),
+        .command_allowed(timing_command_allowed),
+        .timing_violation(timing_violation),
+        .violation_code(timing_code),
+        .violation_bank(timing_violation_bank),
+        .bank_active_vector(),
+        .bank_active_age_vector(),
+        .bank_precharge_age_vector(),
+        .global_timing_age_vector(),
+        .bank_tras_max_age_vector(tras_age_vector),
+        .bank_tras_max_warning(tras_warning),
+        .bank_tras_max_deadline(tras_deadline),
+        .refresh_recovery_done(timing_refresh_recovery_done)
+    );
+
+    // This query decoder depends on scheduler state and request/bank records
+    // only. In particular, it does not read the timing controller's response.
+    // Keeping the two directions separate avoids a combinational feedback loop.
+    always_comb begin
+        timing_query_valid = 1'b0;
+        timing_proposed_command = COMMAND_NOP;
+        timing_proposed_bank = '0;
+        timing_proposed_address = '0;
+
+        case (state)
+            SCH_HOST_PRE_QUERY: begin
+                timing_query_valid = 1'b1;
+                timing_proposed_command = COMMAND_PRECHARGE;
+                timing_proposed_bank = decoded_bank;
+            end
+
+            SCH_HOST_ACTIVE_QUERY: begin
+                timing_query_valid = 1'b1;
+                timing_proposed_command = COMMAND_ACTIVE;
+                timing_proposed_bank = decoded_bank;
+                timing_proposed_address = decoded_row;
+            end
+
+            SCH_HOST_COLUMN_QUERY: begin
+                timing_query_valid = 1'b1;
+                if (stored_host.read_not_write)
+                    timing_proposed_command = COMMAND_READ;
+                else
+                    timing_proposed_command = COMMAND_WRITE;
+                timing_proposed_bank = decoded_bank;
+                timing_proposed_address[SDRAM_COLUMN_ADDR_WIDTH-1:0] = decoded_column;
+            end
+
+            SCH_REFRESH_PRE_QUERY: begin
+                timing_query_valid = 1'b1;
+                timing_proposed_command = COMMAND_PRECHARGE;
+                timing_proposed_address[10] = 1'b1;
+            end
+
+            SCH_REFRESH_BANK_SCAN: begin
+                if (bank_active_vector[scan_bank]) begin
+                    timing_query_valid = 1'b1;
+                    timing_proposed_command = COMMAND_PRECHARGE;
+                    timing_proposed_bank = scan_bank;
+                end
+            end
+
+            SCH_REFRESH_AUTO_QUERY: begin
+                timing_query_valid = 1'b1;
+                timing_proposed_command = COMMAND_AUTO_REFRESH;
+            end
+
+            SCH_TRAS_PRE_QUERY: begin
+                if (bank_active_vector[tras_bank]) begin
+                    timing_query_valid = 1'b1;
+                    timing_proposed_command = COMMAND_PRECHARGE;
+                    timing_proposed_bank = tras_bank;
+                end
+            end
+
+            SCH_COMMAND_PRESENT: begin
+                // Keep Phase 5 observing the registered command while it is
+                // held at the output. Initialization bypasses normal timing
+                // queries by design; Phase 2 owns its prescribed waits.
+                if (pending_action != ACTION_INIT) begin
+                    timing_query_valid = 1'b1;
+                    timing_proposed_command = pending_command;
+                    timing_proposed_bank = pending_bank;
+                    timing_proposed_address = pending_address;
+                end
+            end
+
+            default: begin
+                // No timing query is made outside a command-decision state.
+            end
+        endcase
+    end
+
+    assign command_fire = cmd_valid && cmd_ready;
+    assign cmd_valid = (state == SCH_COMMAND_PRESENT);
+    assign cmd_command = pending_command;
+    assign cmd_bank = pending_bank;
+    assign cmd_address = pending_address;
+
+    assign init_cmd_ready = command_fire &&
+                            (pending_action == ACTION_INIT);
+    assign refresh_service_done = refresh_service_done_reg;
+    assign refresh_req_ready = initialization_done && !refresh_pending;
+    assign refresh_request_accept = refresh_req_valid && refresh_req_ready;
+    assign refresh_all_active = |bank_active_vector;
+    assign bank_request_valid = host_active;
+    assign bank_request_bank = decoded_bank;
+    assign bank_request_row = decoded_row;
+    assign scheduler_state = state;
+    assign violation_code = timing_code;
+    assign violation_bank = timing_violation_bank;
+
+    assign dp_start_valid = (state == SCH_DP_START);
+    assign dp_is_write = !stored_host.read_not_write;
+    assign dp_write_data = stored_host.write_data;
+    assign dp_write_strobe = stored_host.write_strobe;
+    assign dp_bank = host_active ? decoded_bank : '0;
+    assign dp_column = host_active ? decoded_column : '0;
+
+    assign host_response.request_ready =
+        (state == SCH_ARBITRATE) && !host_active && initialization_done &&
+        !init_cmd_valid && !refresh_pending && !refresh_req_valid &&
+        (tras_warning == '0) && (tras_deadline == '0) &&
+        host_timing_approved;
+    assign host_response.response_valid = (state == SCH_HOST_RESPONSE);
+    assign host_response.read_data = response_data;
+    assign host_response.error_status = response_error;
+
+    assign bank_specific_precharge_violation =
+        (timing_code == VIOL_T_RAS) ||
+        (timing_code == VIOL_T_WR) ||
+        (timing_code == VIOL_READ_PRECHARGE);
+    assign global_timing_wait =
+        (timing_code == VIOL_NOT_INITIALIZED) ||
+        (timing_code == VIOL_T_RFC) ||
+        (timing_code == VIOL_T_MRD) ||
+        (timing_code == VIOL_T_REF);
+
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            state <= SCH_ARBITRATE;
+            pending_action <= ACTION_NONE;
+            pending_command <= COMMAND_NOP;
+            pending_bank <= '0;
+            pending_address <= '0;
+            stored_host <= '0;
+            host_active <= 1'b0;
+            refresh_pending <= 1'b0;
+            refresh_service_done_reg <= 1'b0;
+            scan_bank <= '0;
+            tras_bank <= '0;
+            response_data <= '0;
+            response_error <= 1'b0;
+        end else begin
+            refresh_service_done_reg <= 1'b0;
+
+            if (refresh_request_accept)
+                refresh_pending <= 1'b1;
+
+            case (state)
+                SCH_ARBITRATE: begin
+                    // Initialization owns command arbitration until Phase 2
+                    // reports completion. Its command remains buffered here
+                    // while the downstream command stage is stalled.
+                    if (!initialization_done && init_cmd_valid) begin
+                        pending_command <= init_command;
+                        pending_bank <= init_bank;
+                        pending_address <= init_address;
+                        pending_action <= ACTION_INIT;
+                        state <= SCH_COMMAND_PRESENT;
+                    end else if (refresh_pending || refresh_request_accept) begin
+                        scan_bank <= '0;
+                        state <= SCH_REFRESH_PRE_QUERY;
+                    end else if ((tras_warning != '0) || (tras_deadline != '0)) begin
+                        tras_bank <= '0;
+                        if (tras_deadline != '0) begin
+                            for (bank_index = SDRAM_BANK_COUNT-1;
+                                 bank_index >= 0;
+                                 bank_index = bank_index - 1)
+                                if (tras_deadline[bank_index])
+                                    tras_bank <= bank_index[SDRAM_BANK_ADDR_WIDTH-1:0];
+                        end else begin
+                            for (bank_index = SDRAM_BANK_COUNT-1;
+                                 bank_index >= 0;
+                                 bank_index = bank_index - 1)
+                                if (tras_warning[bank_index])
+                                    tras_bank <= bank_index[SDRAM_BANK_ADDR_WIDTH-1:0];
+                        end
+                        state <= SCH_TRAS_PRE_QUERY;
+                    end else if (host_request.request_valid &&
+                                 host_response.request_ready) begin
+                        stored_host <= host_request;
+                        host_active <= 1'b1;
+                        state <= SCH_HOST_CLASSIFY;
+                    end
+                end
+
+                SCH_COMMAND_PRESENT: begin
+                    if (command_fire) begin
+                        pending_action <= ACTION_NONE;
+                        case (pending_action)
+                            ACTION_INIT:
+                                state <= SCH_ARBITRATE;
+
+                            ACTION_HOST_PRECHARGE:
+                                state <= SCH_HOST_ACTIVE_QUERY;
+
+                            ACTION_HOST_ACTIVE:
+                                state <= SCH_HOST_COLUMN_QUERY;
+
+                            ACTION_HOST_COLUMN:
+                                state <= SCH_DP_START;
+
+                            ACTION_REFRESH_PRE_ALL:
+                                state <= SCH_REFRESH_WAIT_IDLE;
+
+                            ACTION_REFRESH_PRE_BANK: begin
+                                scan_bank <= '0;
+                                state <= SCH_REFRESH_PRE_QUERY;
+                            end
+
+                            ACTION_REFRESH_AUTO:
+                                state <= SCH_REFRESH_RECOVERY;
+
+                            ACTION_TRAS_PRECHARGE:
+                                state <= SCH_ARBITRATE;
+
+                            default:
+                                state <= SCH_ARBITRATE;
+                        endcase
+                    end
+                end
+
+                SCH_HOST_CLASSIFY: begin
+                    if (bank_result_valid) begin
+                        case (bank_result)
+                            BANK_CLASS_IDLE:
+                                state <= SCH_HOST_ACTIVE_QUERY;
+                            BANK_CLASS_ROW_HIT:
+                                state <= SCH_HOST_COLUMN_QUERY;
+                            default:
+                                state <= SCH_HOST_PRE_QUERY;
+                        endcase
+                    end
+                end
+
+                SCH_HOST_PRE_QUERY: begin
+                    if (host_timing_approved && timing_query_valid &&
+                        timing_command_allowed) begin
+                        pending_command <= timing_proposed_command;
+                        pending_bank <= timing_proposed_bank;
+                        pending_address <= timing_proposed_address;
+                        pending_action <= ACTION_HOST_PRECHARGE;
+                        state <= SCH_COMMAND_PRESENT;
+                    end
+                end
+
+                SCH_HOST_ACTIVE_QUERY: begin
+                    if (host_timing_approved && timing_query_valid &&
+                        timing_command_allowed) begin
+                        pending_command <= timing_proposed_command;
+                        pending_bank <= timing_proposed_bank;
+                        pending_address <= timing_proposed_address;
+                        pending_action <= ACTION_HOST_ACTIVE;
+                        state <= SCH_COMMAND_PRESENT;
+                    end else if (timing_code == VIOL_T_REF &&
+                                 (refresh_pending || refresh_request_accept)) begin
+                        // Phase 5 has reached tREFI before this host command
+                        // could be issued. Keep the captured request and
+                        // service refresh before reclassifying it.
+                        state <= SCH_ARBITRATE;
+                    end
+                end
+
+                SCH_HOST_COLUMN_QUERY: begin
+                    if (host_timing_approved && timing_query_valid &&
+                        timing_command_allowed) begin
+                        pending_command <= timing_proposed_command;
+                        pending_bank <= timing_proposed_bank;
+                        pending_address <= timing_proposed_address;
+                        pending_action <= ACTION_HOST_COLUMN;
+                        state <= SCH_COMMAND_PRESENT;
+                    end else if (timing_code == VIOL_T_REF &&
+                                 (refresh_pending || refresh_request_accept)) begin
+                        // Preserve the accepted host request, but let the
+                        // refresh service close/reopen banks before retrying.
+                        state <= SCH_ARBITRATE;
+                    end
+                end
+
+                SCH_DP_START: begin
+                    if (dp_start_valid && dp_start_ready) begin
+                        if (dp_done) begin
+                            response_data <= dp_read_data;
+                            response_error <= dp_error;
+                            host_active <= 1'b0;
+                            state <= SCH_HOST_RESPONSE;
+                        end else begin
+                            state <= SCH_DP_WAIT;
+                        end
+                    end
+                end
+
+                SCH_DP_WAIT: begin
+                    if (dp_done) begin
+                        response_data <= dp_read_data;
+                        response_error <= dp_error;
+                        host_active <= 1'b0;
+                        state <= SCH_HOST_RESPONSE;
+                    end
+                end
+
+                SCH_HOST_RESPONSE: begin
+                    if (host_request.response_ready) begin
+                        stored_host <= '0;
+                        state <= SCH_ARBITRATE;
+                    end
+                end
+
+                SCH_REFRESH_PRE_QUERY: begin
+                    if (maintenance_timing_approved && timing_query_valid &&
+                        timing_command_allowed) begin
+                        pending_command <= timing_proposed_command;
+                        pending_bank <= timing_proposed_bank;
+                        pending_address <= timing_proposed_address;
+                        pending_action <= ACTION_REFRESH_PRE_ALL;
+                        state <= SCH_COMMAND_PRESENT;
+                    end else if (timing_query_valid &&
+                                 bank_specific_precharge_violation) begin
+                        scan_bank <= '0;
+                        state <= SCH_REFRESH_BANK_SCAN;
+                    end
+                end
+
+                SCH_REFRESH_BANK_SCAN: begin
+                    if (!bank_active_vector[scan_bank]) begin
+                        if (scan_bank == SDRAM_BANK_COUNT-1) begin
+                            scan_bank <= '0;
+                            state <= SCH_REFRESH_PRE_QUERY;
+                        end else begin
+                            scan_bank <= scan_bank + 1'b1;
+                        end
+                    end else if (maintenance_timing_approved &&
+                                 timing_query_valid && timing_command_allowed) begin
+                        pending_command <= timing_proposed_command;
+                        pending_bank <= timing_proposed_bank;
+                        pending_address <= timing_proposed_address;
+                        pending_action <= ACTION_REFRESH_PRE_BANK;
+                        state <= SCH_COMMAND_PRESENT;
+                    end else if (maintenance_timing_approved &&
+                                 timing_query_valid && !global_timing_wait) begin
+                        if (scan_bank == SDRAM_BANK_COUNT-1) begin
+                            scan_bank <= '0;
+                            state <= SCH_REFRESH_PRE_QUERY;
+                        end else begin
+                            scan_bank <= scan_bank + 1'b1;
+                        end
+                    end
+                end
+
+                SCH_REFRESH_WAIT_IDLE: begin
+                    if (!refresh_all_active)
+                        state <= SCH_REFRESH_AUTO_QUERY;
+                end
+
+                SCH_REFRESH_AUTO_QUERY: begin
+                    if (!refresh_all_active && refresh_timing_approved &&
+                        timing_query_valid && timing_command_allowed) begin
+                        pending_command <= timing_proposed_command;
+                        pending_bank <= timing_proposed_bank;
+                        pending_address <= timing_proposed_address;
+                        pending_action <= ACTION_REFRESH_AUTO;
+                        state <= SCH_COMMAND_PRESENT;
+                    end
+                end
+
+                SCH_REFRESH_RECOVERY: begin
+                    if (timing_refresh_recovery_done) begin
+                        refresh_service_done_reg <= 1'b1;
+                        refresh_pending <= 1'b0;
+                        if (host_active)
+                            state <= SCH_HOST_CLASSIFY;
+                        else
+                            state <= SCH_ARBITRATE;
+                    end
+                end
+
+                SCH_TRAS_PRE_QUERY: begin
+                    if (!bank_active_vector[tras_bank]) begin
+                        state <= SCH_ARBITRATE;
+                    end else if (maintenance_timing_approved &&
+                                 timing_query_valid && timing_command_allowed) begin
+                        pending_command <= timing_proposed_command;
+                        pending_bank <= timing_proposed_bank;
+                        pending_address <= timing_proposed_address;
+                        pending_action <= ACTION_TRAS_PRECHARGE;
+                        state <= SCH_COMMAND_PRESENT;
+                    end
+                end
+
+                default: begin
+                    state <= SCH_ARBITRATE;
+                    pending_action <= ACTION_NONE;
+                end
+            endcase
+        end
+    end
+
+endmodule

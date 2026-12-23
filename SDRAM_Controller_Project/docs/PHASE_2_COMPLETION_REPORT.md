@@ -39,7 +39,9 @@ The RTL contains a synthesizable initialization FSM and command-request interfac
 - Power-up delay: 10,000 cycles
 - tRP: 2 cycles
 - tRFC: 7 cycles
-- tMRD: 3 cycles
+- tMRD: 2 cycles in the current timing-package candidate
+
+The earlier Phase 2 timing note recorded 3 cycles. The 2-cycle package value remains pending approval, so this discrepancy still requires project/datasheet sign-off; Phase 6 does not change either value.
 
 All counters are parameterized.
 

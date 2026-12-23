@@ -1,227 +1,161 @@
 # Phase 6 Command Scheduler Architecture
 
-## Status
+## Architecture Freeze
 
-Architecture proposal updated for final review. **No Phase 6 RTL has been generated.** This document specifies the implementation boundary and required Phase 5 status extension. The host package and timing constants remain unchanged.
+This document freezes the Phase 6 design before its RTL rewrite. The scheduler is the only command-source arbiter. It instantiates the existing Phase 3 address decoder, Phase 4 bank manager, and Phase 5 timing controller. Phase 2 remains an external initialization sequencer. The periodic refresh request generator is a separate Phase 6 module; the BL4 datapath remains external.
 
-## Purpose and Authority
-
-The scheduler arbitrates and sequences SDRAM command requests. It does not drive physical SDRAM pins and does not implement a refresh controller or read/write datapath.
-
-- Phase 3 `sdram_address_decoder` is the address-decoding authority.
-- Phase 4 `sdram_bank_manager` is the bank/open-row authority.
-- Phase 5 `sdram_timing_controller` is the command-timing legality authority.
-- Phase 2 `sdram_init` remains the initialization sequencer.
-- Only the downstream command handshake updates Phase 4 or Phase 5 command history.
-
-The existing host package is preserved: 64-bit write/read BL4 payloads and an 8-bit write strobe. The scheduler supports one outstanding host request and does not reorder requests.
+The device and host configuration remain unchanged: four banks, 8192 rows, 512 columns, x16 data, BL4, CL2, sequential bursts, 100 MHz clock, 24-bit host address, 64-bit host read/write payload, and 8-bit write strobe.
 
 ## Block Diagram
 
 ```mermaid
 flowchart LR
-    H[host_request_t] --> S[Command scheduler]
-    S --> A[Phase 3 address decoder]
-    A --> S
-    S --> B[Phase 4 bank manager]
-    B --> S
-    S --> T[Phase 5 timing checker]
-    T --> S
-    I[Phase 2 initialization requests] --> S
-    R[Refresh request source] --> S
-    S --> C[Central command valid/ready output]
-    C --> S
-    S --> D[Future BL4 datapath]
-    D --> S
-    S --> B
-    S --> T
+    I[Phase 2 sdram_init] -->|init valid, command, bank, address| S[Phase 6 scheduler]
+    S -->|init ready on command fire| I
+    H[Host request and response] <--> S
+    S -->|captured host address| D[Phase 3 address decoder]
+    D -->|bank, row, column| S
+    S -->|request classification and command fire| B[Phase 4 bank manager]
+    B -->|active banks and open rows| S
+    S -->|timing query and accepted command| T[Phase 5 timing controller]
+    T -->|legality, violations, refresh recovery, tRAS status| S
+    R[Phase 6 periodic refresh controller] -->|held valid until ready| S
+    S -->|AUTO REFRESH accepted, service done| R
+    S -->|datapath start and captured BL4 payload| P[External datapath]
+    P -->|start ready, done, read data, write completion| S
+    S -->|command valid, command, bank, address| C[Downstream command stage]
+    C -->|command ready| S
 ```
 
-## Final Scheduler Port Table
+## Interface Decisions
 
-| Port                      | Direction | Meaning                                                                                                                                                                     |
-| ------------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `clk`, `reset_n`          | input     | Controller clock and active-low scheduler reset. Reset is not an SDRAM device reset.                                                                                        |
-| `host_request`            | input     | Existing `host_request_t`: request valid, read/write, packed address, 64-bit payload, 8-bit strobe, and response-ready.                                                     |
-| `host_response`           | output    | Existing `host_response_t`: request-ready, response-valid, 64-bit read data, and error status.                                                                              |
-| `initialization_done`     | input     | Phase 2 completion status; host admission remains blocked until asserted.                                                                                                   |
-| `init_cmd_valid`          | input     | Phase 2 initialization command request.                                                                                                                                     |
-| `init_command`            | input     | Existing `sdram_command_t` command from Phase 2.                                                                                                                            |
-| `init_bank`               | input     | Initialization bank address.                                                                                                                                                |
-| `init_address`            | input     | 13-bit initialization command address.                                                                                                                                      |
-| `init_cmd_ready`          | output    | Returns acceptance to Phase 2 only on the same downstream command-fire edge.                                                                                                |
-| `host_timing_approved`    | input     | Explicit approval gate for normal host command sequences that depend on pending timing candidates. No approval is inferred by the scheduler.                                |
-| `refresh_timing_approved` | input     | Explicit approval gate for issuing AUTO REFRESH and completing refresh service. It does not prevent a Phase-5-legal safety PRECHARGE needed to put banks into a safe state. |
-| `refresh_req_valid`       | input     | One refresh request from the future refresh controller or testbench. Source holds it until ready.                                                                           |
-| `refresh_req_ready`       | output    | Accepts and latches a refresh request; does not mean AUTO REFRESH has executed.                                                                                             |
-| `refresh_recovery_done`   | input     | Dedicated Phase 5 level status for the tRFC interval after the most recently accepted AUTO REFRESH.                                                                         |
-| `refresh_service_done`    | output    | One-cycle completion pulse after the accepted AUTO REFRESH has completed tRFC recovery.                                                                                     |
-| `cmd_valid`               | output    | Registered command presented to the downstream command stage.                                                                                                               |
-| `cmd_ready`               | input     | Downstream command-stage readiness.                                                                                                                                         |
-| `cmd_command`             | output    | Registered SDRAM command.                                                                                                                                                   |
-| `cmd_bank`                | output    | Registered bank address.                                                                                                                                                    |
-| `cmd_address`             | output    | Registered 13-bit command address.                                                                                                                                          |
-| `dp_start_valid`          | output    | Starts the datapath operation after accepted READ/WRITE. Held until `dp_start_ready`.                                                                                       |
-| `dp_start_ready`          | input     | Datapath accepts the start request.                                                                                                                                         |
-| `dp_is_write`             | output    | Operation direction associated with the accepted command.                                                                                                                   |
-| `dp_write_data`           | output    | Captured host 64-bit BL4 write payload.                                                                                                                                     |
-| `dp_write_strobe`         | output    | Captured host 8-bit byte strobe.                                                                                                                                            |
-| `dp_bank`                 | output    | Bank associated with the datapath transfer.                                                                                                                                 |
-| `dp_column`               | output    | Starting column associated with the datapath transfer.                                                                                                                      |
-| `dp_done`                 | input     | Datapath reports completion of the full BL4 transfer.                                                                                                                       |
-| `dp_read_data`            | input     | 64-bit data returned by the datapath for READ.                                                                                                                              |
-| `dp_error`                | input     | Datapath error associated with the completed request.                                                                                                                       |
-| `dp_write_burst_complete` | input     | Datapath marks the final write-data beat; forwarded to Phase 5 for tWR tracking.                                                                                            |
-| `scheduler_state`         | output    | Optional enumerated state for verification/debug.                                                                                                                           |
-| `timing_violation`        | output    | Current Phase 5 query result for the scheduler's selected command.                                                                                                          |
-| `violation_code`          | output    | Phase 5 timing violation code.                                                                                                                                              |
-| `violation_bank`          | output    | Bank associated with the Phase 5 violation.                                                                                                                                 |
+The scheduler retains the current Phase 6 host and datapath fields. The 64-bit BL4 payloads and 8-bit write strobe are not changed. Phase 2's `cmd`, `cmd_ba`, and `cmd_addr` map to `init_command`, `init_bank`, and `init_address`; `init_cmd_ready` returns only on the downstream command handshake. `initialization_done` is Phase 2's completion output.
 
-No new package fields are required. The request-ready field is in `host_response_t`; the response-ready input is the existing field in `host_request_t`.
+Phase 3 receives the registered host address and supplies bank, row, and column. Phase 4 receives every accepted command through the common `command_fire`. Phase 5 receives the same accepted command and the real `dp_write_burst_complete` event. Neither Phase 4 nor Phase 5 observes timing queries or stalled commands as accepted commands.
 
-## Exact Command Acceptance Event
+The Phase 5 instance is inside the scheduler. Its `refresh_recovery_done` output is therefore used directly. The legacy scheduler input with the same name is removed in the rewrite because it would duplicate the internal Phase 5 status source. No Phase 1–5 module change is needed for this interface decision. The existing 4-bit `scheduler_state` debug output is retained.
 
-The design has one command acceptance event:
+The `sdram_periodic_refresh_controller` is a separate synthesizable Phase 6 source for the existing `refresh_req_valid`/`refresh_req_ready` boundary. It counts from an accepted AUTO REFRESH command, presents due intervals as valid/ready requests, and holds queued due requests across scheduler backpressure. It allows one accepted request in flight until `refresh_service_done`; additional elapsed intervals are counted. Its 32-bit pending count saturates with a sticky overflow indication rather than silently wrapping. System integration must wire `refresh_command_accepted` to the shared command handshake qualified by `COMMAND_AUTO_REFRESH`.
+
+The configured interval remains a candidate pending project approval. `TREFI_CYCLES=781` is derived by flooring 7.8125 us at a 10 ns clock so a periodic request is not generated later than the datasheet interval. The generator cannot guarantee the interval between physical AUTO REFRESH commands if the scheduler is blocked by an unbounded datapath transaction or command-stage backpressure.
+
+`host_timing_approved`, `refresh_timing_approved`, and `maintenance_timing_approved` are separate integration gates. They can prevent their respective command classes from being selected, but none can override Phase 5 command legality. Their values are sampled when the scheduler loads a registered command. Once `cmd_valid` is asserted, that valid/payload pair is irrevocably held until `cmd_ready`; a gate drop cannot withdraw a ready/valid transfer. Maintenance PRECHARGE does not depend on `host_timing_approved`; it does depend on `maintenance_timing_approved` and a positive Phase 5 legality result.
+
+| Interface | Direction | Contract |
+|---|---|---|
+| `clk`, `reset_n` | input | Controller clock and active-low scheduler reset. |
+| `host_request`, `host_response` | in/out | Existing packed host structures; one outstanding request, 64-bit read/write, 8-bit strobe. |
+| `initialization_done`, `init_cmd_valid`, `init_command`, `init_bank`, `init_address` | input | Phase 2 status and command payload. The command source holds valid/payload until ready. |
+| `init_cmd_ready` | output | High only on accepted Phase 2 command fire. |
+| `host_timing_approved` | input | Enables normal host command sequencing. |
+| `refresh_timing_approved` | input | Enables AUTO REFRESH only. |
+| `maintenance_timing_approved` | input | Enables safety PRECHARGE only when Phase 5 independently allows it. |
+| `refresh_req_valid`, `refresh_req_ready` | in/out | One-entry refresh request handshake; source holds valid until accepted. |
+| `refresh_service_done` | output | One-cycle pulse after accepted AUTO REFRESH plus Phase 5 tRFC recovery. |
+| `cmd_valid`, `cmd_ready`, `cmd_command`, `cmd_bank`, `cmd_address` | in/out | Shared downstream command handshake and payload. |
+| `dp_start_valid`, `dp_start_ready` | in/out | Datapath operation start handshake after accepted READ/WRITE. |
+| `dp_is_write`, `dp_write_data`, `dp_write_strobe`, `dp_bank`, `dp_column` | output | Captured host operation fields; payload is held until the operation completes. |
+| `dp_done`, `dp_read_data`, `dp_error`, `dp_write_burst_complete` | input | Full BL4 completion, response payload/status, and actual final write-data beat indication. |
+| `scheduler_state` | output | 4-bit state code for simulation/debug. |
+| `timing_violation`, `violation_code`, `violation_bank` | output | Current Phase 5 query result. |
+
+The periodic controller has a separate integration interface: `refresh_req_valid`/`refresh_req_ready`, `refresh_service_done`, and `refresh_command_accepted`. The last input is the actual downstream command handshake qualified by AUTO REFRESH. The scheduler's three timing approval inputs do not have producers in this repository; they remain external policy inputs.
+
+## Command Acceptance and Stability
+
+There is exactly one accepted-command event:
 
 ```systemverilog
 command_fire = cmd_valid && cmd_ready;
 ```
 
-`command_fire` is the sole source of `command_accepted` for both the Phase 4 bank manager and Phase 5 timing controller. The accepted command, bank, and address are the registered `cmd_*` output values on that edge. Timing permission does not update either module. A command that is timing-legal but stalled is not accepted and does not update history.
+`command_fire` drives both Phase 4 and Phase 5 `command_accepted`. `cmd_command`, `cmd_bank`, and `cmd_address` come from scheduler registers while the FSM is in a command-present state. Those registers are written before entering the state and are not changed until the current command fires. Therefore fields remain stable for the whole `cmd_valid && !cmd_ready` interval. State transitions out of command-present states occur only on `command_fire`.
 
-The registered `cmd_command`, `cmd_bank`, and `cmd_address` remain stable while `cmd_valid && !cmd_ready`. The scheduler advances its command state only on `command_fire`.
-
-## Phase 5 Refresh-Recovery Extension
-
-The current Phase 5 interface has no dedicated tRFC completion output. The minimum extension is:
-
-```systemverilog
-output logic refresh_recovery_done
-```
-
-It is a level indication for the most recently accepted AUTO REFRESH: clear on reset and on each newly accepted AUTO REFRESH; remain LOW while elapsed age is less than the existing `TRFC_CYCLES`; assert on the first rising edge at which elapsed age reaches `TRFC_CYCLES`; and remain HIGH until the next accepted AUTO REFRESH or reset. It is not inferred from a NOP legality query, and it does not change `TRFC_CYCLES` or any other timing value.
-
-Phase 5 recovery boundary verification must check LOW at age `TRFC_CYCLES-1` and HIGH immediately after the boundary edge at age `TRFC_CYCLES`. Phase 6 samples this status only in its refresh-recovery state after its own AUTO REFRESH command has fired. It then pulses `refresh_service_done` to acknowledge completed service to the refresh-request source.
-
-## Initialization Arbitration
-
-Initialization requests have top command-source priority while initialization is active. The scheduler captures `init_command/init_bank/init_address` into registered command fields, presents them through the common `cmd_*` interface, and returns `init_cmd_ready` only on `command_fire`. Thus Phase 2's wait counters start from actual downstream acceptance, not from scheduler buffering.
-
-Phase 5 normal-operation queries are blocked while `initialization_done=0`. Initialization commands therefore bypass the normal legality-query gate; Phase 2's existing FSM and timing waits remain responsible for their sequence. Nevertheless, every accepted initialization command produces the same `command_fire` event and updates Phase 4/5 history. Phase 2 is not rewritten. During its power-up wait it presents no command; the future physical command stage must still emit legal NOP/COMMAND INHIBIT pin values as documented for Phase 2.
-
-## Datapath Handshake and Host Completion
-
-After an accepted READ or WRITE command, the scheduler holds `dp_start_valid` and the associated operation fields until `dp_start_valid && dp_start_ready`. It then waits for `dp_done` from the datapath. For writes, `dp_write_burst_complete` identifies the actual final input beat and is forwarded to Phase 5; it is not synthesized from the command handshake.
-
-`dp_done` means the complete BL4 data transfer has finished. The host response is not asserted at READ/WRITE command acceptance or datapath-start acceptance. On `dp_done`, the scheduler captures read data/error as applicable and asserts `host_response.response_valid`. Response fields remain stable until `host_response.response_valid && host_request.response_ready`. No read data is fabricated by the scheduler.
-
-Only one host request is stored. Host `request_ready` is deasserted while that request is executing or its response is waiting for acceptance, and while initialization, refresh, tRAS maintenance, or timing-approval gating prevents safe admission.
-
-## Maintenance Arbitration Priority
-
-1. Initialization command requests.
-2. Safe completion of an already accepted host operation, including its full datapath transfer and any required timing recovery before maintenance.
-3. Pending refresh maintenance.
-4. tRAS maximum warning/deadline PRECHARGE maintenance.
-5. New host requests.
-
-A refresh request can be latched while a host operation is active, but cannot interrupt that operation. New host admission stops while maintenance is pending. For a WRITE, refresh PRECHARGE remains blocked by Phase 5 until the final data beat and tWR recovery are satisfied. For an accepted host READ/WRITE, datapath completion is awaited before entering maintenance. A datapath that never reports completion can consequently delay maintenance; this integration dependency is not hidden by a timeout.
-
-Phase 5 `bank_tras_max_warning` and `bank_tras_max_deadline` are consumed as maintenance priorities. The current Phase 5 RTL warns at 11,999 cycles, which is not enough lead; the Phase 5 architecture target is warning at age 11,992, eight cycles before the 12,000-cycle maximum. The candidate calculation is `max(4 BL4 cycles + 2 candidate tWR cycles, 4 candidate READ-to-PRECHARGE cycles) + 2 scheduler cycles = 8 cycles`. This assumes a bounded datapath: the accepted BL4 operation starts promptly and can have at most four transfer cycles remaining. The current `dp_start_ready`/`dp_done` interface has no such maximum-latency guarantee, so the warning margin cannot guarantee timely PRECHARGE until that datapath contract is made explicit. The scheduler must stop new host admission at warning, prioritize the indicated bank, and never override Phase 5 legality. The deadline is urgent status, not permission to issue an illegal command.
-
-Approval controls are independent:
-
-- `host_timing_approved=0` blocks acceptance/issue of ordinary host operations whose sequences rely on pending timing candidates.
-- `refresh_timing_approved=0` blocks AUTO REFRESH and refresh-service completion; the refresh request is still accepted/latches, and new host work remains blocked.
-- Initialization follows the existing Phase 2 sequencer and is not authorized by either normal-operation approval input.
-- Safety PRECHARGE for tRAS warning/deadline or refresh bank closure bypasses these integration approval gates only when Phase 5 independently reports that exact PRECHARGE legal. The gate bypass does not alter timing status, approve a candidate, or permit an illegal command. A row-conflict PRECHARGE that is part of an ordinary host operation remains subject to `host_timing_approved`.
-
-## Refresh PRECHARGE ALL Fallback
-
-While refresh is pending, the scheduler performs this sequence:
-
-1. Query Phase 5 for PRECHARGE ALL (A10 = 1).
-2. If legal, register and present PRECHARGE ALL; wait for `command_fire`.
-3. If illegal due to individual-bank readiness, inspect active banks using the bank manager. Query Phase 5 for single-bank PRECHARGE on eligible active banks and issue only a bank for which `command_allowed` is true. Keep scanning/retrying other active banks; never issue a rejected PRECHARGE.
-4. If the PRECHARGE ALL rejection is global (for example tRFC/tMRD) or no individual PRECHARGE is legal yet, wait and retry. A global wait is not treated as an individual-bank fallback condition. Safety PRECHARGE queries remain available even if `refresh_timing_approved=0`, but AUTO REFRESH remains blocked until its approval gate is asserted.
-5. Wait until Phase 4 reports every bank idle.
-6. Query Phase 5 for AUTO REFRESH. Phase 5 must approve it, including all tRP and global recovery restrictions.
-7. Register/present AUTO REFRESH and wait for `command_fire`.
-8. Wait for the new Phase 5 `refresh_recovery_done` level, then pulse `refresh_service_done` and release the pending refresh.
-
-The PRECHARGE ALL query is attempted first on each refresh-service decision. Individual PRECHARGE is only the fallback when the all-bank request is blocked by a bank-specific condition. Timing legality is always checked immediately before command presentation.
-
-## FSM Proposal
+## State Machine
 
 ```mermaid
 stateDiagram-v2
     [*] --> ARBITRATE
-    ARBITRATE --> INIT_CAPTURE: init request selected
-    INIT_CAPTURE --> INIT_PRESENT: command registered
-    INIT_PRESENT --> ARBITRATE: command_fire / init_cmd_ready
-
-    ARBITRATE --> HOST_CLASSIFY: host request captured
-    HOST_CLASSIFY --> HOST_PRE_QUERY: row conflict
-    HOST_CLASSIFY --> HOST_ACTIVE_QUERY: idle bank
-    HOST_CLASSIFY --> HOST_COLUMN_QUERY: row hit
-    HOST_PRE_QUERY --> HOST_PRE_PRESENT: Phase 5 allows PRECHARGE
-    HOST_PRE_PRESENT --> HOST_ACTIVE_QUERY: command_fire
-    HOST_ACTIVE_QUERY --> HOST_ACTIVE_PRESENT: Phase 5 allows ACTIVE
-    HOST_ACTIVE_PRESENT --> HOST_COLUMN_QUERY: command_fire
-    HOST_COLUMN_QUERY --> HOST_COLUMN_PRESENT: Phase 5 allows READ/WRITE
-    HOST_COLUMN_PRESENT --> DP_START: command_fire
-    DP_START --> DP_WAIT: dp_start_valid && dp_start_ready
-    DP_WAIT --> HOST_RESPONSE: dp_done
-    HOST_RESPONSE --> ARBITRATE: response handshake
+    ARBITRATE --> COMMAND_PRESENT: initialization active and init command valid
+    COMMAND_PRESENT --> ARBITRATE: init command_fire / init_cmd_ready
 
     ARBITRATE --> REFRESH_PRE_ALL_QUERY: refresh pending
-    REFRESH_PRE_ALL_QUERY --> REFRESH_PRE_ALL_PRESENT: PRECHARGE ALL legal
-    REFRESH_PRE_ALL_QUERY --> REFRESH_PRE_BANK_SCAN: bank-specific violation
-    REFRESH_PRE_ALL_QUERY --> REFRESH_PRE_ALL_QUERY: global wait / no legal command
-    REFRESH_PRE_BANK_SCAN --> REFRESH_PRE_BANK_PRESENT: single-bank PRECHARGE legal
-    REFRESH_PRE_BANK_SCAN --> REFRESH_PRE_ALL_QUERY: no eligible bank this cycle
-    REFRESH_PRE_ALL_PRESENT --> REFRESH_WAIT_IDLE: command_fire
-    REFRESH_PRE_BANK_PRESENT --> REFRESH_PRE_ALL_QUERY: command_fire
-    REFRESH_WAIT_IDLE --> REFRESH_AUTO_QUERY: all banks idle
-    REFRESH_AUTO_QUERY --> REFRESH_AUTO_PRESENT: Phase 5 allows AUTO REFRESH
-    REFRESH_AUTO_PRESENT --> REFRESH_RECOVERY: command_fire
-    REFRESH_RECOVERY --> ARBITRATE: refresh_recovery_done / pulse refresh_service_done
+    REFRESH_PRE_ALL_QUERY --> COMMAND_PRESENT: PRECHARGE ALL is legal
+    REFRESH_PRE_ALL_QUERY --> REFRESH_BANK_SCAN: bank-specific PRECHARGE violation
+    REFRESH_PRE_ALL_QUERY --> REFRESH_PRE_ALL_QUERY: global wait or approval gate closed
+    REFRESH_BANK_SCAN --> COMMAND_PRESENT: selected bank PRECHARGE is legal
+    REFRESH_BANK_SCAN --> REFRESH_PRE_ALL_QUERY: scan wrapped without a legal bank
+    COMMAND_PRESENT --> REFRESH_WAIT_IDLE: PRECHARGE ALL command_fire
+    COMMAND_PRESENT --> REFRESH_PRE_ALL_QUERY: single-bank PRECHARGE command_fire
+    REFRESH_WAIT_IDLE --> REFRESH_AUTO_QUERY: every bank idle
+    REFRESH_AUTO_QUERY --> COMMAND_PRESENT: AUTO REFRESH is legal and approved
+    REFRESH_AUTO_QUERY --> REFRESH_AUTO_QUERY: timing recovery or approval wait
+    COMMAND_PRESENT --> REFRESH_RECOVERY: AUTO REFRESH command_fire
+    REFRESH_RECOVERY --> ARBITRATE: Phase 5 tRFC complete / pulse service done
 
-    ARBITRATE --> TRAS_SELECT: tRAS warning or deadline
-    TRAS_SELECT --> TRAS_PRE_QUERY: bank selected
-    TRAS_PRE_QUERY --> TRAS_PRE_PRESENT: Phase 5 allows PRECHARGE
-    TRAS_PRE_QUERY --> TRAS_PRE_QUERY: wait for legality
-    TRAS_PRE_PRESENT --> ARBITRATE: command_fire
+    ARBITRATE --> TRAS_PRE_QUERY: tRAS warning or deadline
+    TRAS_PRE_QUERY --> COMMAND_PRESENT: selected bank PRECHARGE is legal
+    TRAS_PRE_QUERY --> TRAS_PRE_QUERY: wait for legality or maintenance approval
+    COMMAND_PRESENT --> ARBITRATE: maintenance PRECHARGE command_fire
+
+    ARBITRATE --> HOST_CLASSIFY: host request accepted
+    HOST_CLASSIFY --> HOST_ACTIVE_QUERY: bank idle / row miss
+    HOST_CLASSIFY --> HOST_COLUMN_QUERY: row hit
+    HOST_CLASSIFY --> HOST_PRE_QUERY: row conflict
+    HOST_PRE_QUERY --> COMMAND_PRESENT: timing approved
+    COMMAND_PRESENT --> HOST_ACTIVE_QUERY: row-conflict PRECHARGE command_fire
+    HOST_ACTIVE_QUERY --> COMMAND_PRESENT: timing approved
+    COMMAND_PRESENT --> HOST_COLUMN_QUERY: ACTIVE command_fire
+    HOST_COLUMN_QUERY --> COMMAND_PRESENT: timing approved
+    COMMAND_PRESENT --> DP_START: READ/WRITE command_fire
+    DP_START --> DP_WAIT: start handshake
+    DP_START --> HOST_RESPONSE: start and completion coincide
+    DP_WAIT --> HOST_RESPONSE: dp_done
+    HOST_RESPONSE --> ARBITRATE: response handshake
 ```
 
-State names are conceptual; implementation may consolidate states only if it preserves registered command payloads, stable backpressure behavior, and the specified handshake transitions.
+`COMMAND_PRESENT` is the single command-lock state. It holds a preloaded payload and does not change it while backpressured. A small registered action field determines the next scheduler state after `command_fire`. Query states do not assert `cmd_valid`; they latch a command only when the appropriate integration gate is open and Phase 5 asserts `command_allowed`.
 
-## Phase 3, 4, and 5 Integration
+## State Table
 
-- Phase 3 receives the captured logical request address and supplies bank, row, and column. The scheduler does not duplicate field extraction.
-- Phase 4 classifies the captured request and supplies active/open-row information. Its accepted-command inputs are driven only from `command_fire`.
-- Phase 5 receives a legality query for each normal host or maintenance command. Its accepted-command inputs are driven only from `command_fire`; `dp_write_burst_complete` and bank are forwarded to its write-data completion inputs. Initialization requests bypass the normal query while `initialization_done=0`, but their fire event still updates Phase 5 history.
-- The scheduler has no second authoritative bank-state copy. Its request registers and maintenance scan index are transaction/arbitration state only.
+| State | Purpose and outputs | Entry condition | Exit condition | Timing dependencies and exceptional behavior |
+|---|---|---|---|---|
+| `ARBITRATE` | Select one source; no SDRAM command. Host `request_ready` is asserted only when host admission is safe. | Reset, completed init command, completed host response, maintenance command, or refresh completion. | Select initialization, refresh, tRAS maintenance, or a host request in the documented priority order. | Blocks host admission during any refresh request/pending state or tRAS warning/deadline. |
+| `COMMAND_PRESENT` | Present one registered command from initialization, host sequencing, refresh, or tRAS maintenance. Assert `init_cmd_ready` only when the registered action is initialization and `command_fire` is true. | A corresponding query state finds the command legal and its gate open, or initialization supplies a command. | `command_fire`; the registered action selects the next state. | The command payload is unchanged throughout backpressure. No new command can overwrite it. |
+| `HOST_CLASSIFY` | Ask Phase 4 to classify the captured bank and row. | A host request handshakes. | Idle bank to ACTIVE query; row hit to column query; conflict to PRECHARGE query. | No command is issued in this state. |
+| `HOST_PRE_QUERY` | Query Phase 5 for single-bank PRECHARGE. | Row conflict. | If host gate and timing allow, register PRECHARGE and enter `COMMAND_PRESENT`. | Obeys tRAS minimum, tWR, READ-to-PRECHARGE, refresh recovery, and other Phase 5 checks. Waits indefinitely if timing never becomes legal; no unsafe timeout. |
+| `HOST_ACTIVE_QUERY` | Query Phase 5 for ACTIVE to the captured row. | Idle bank or accepted row-conflict PRECHARGE. | If host gate and timing allow, register ACTIVE into `COMMAND_PRESENT`. If tREFI is due and refresh is pending, park the accepted host request for refresh and reclassification. | Phase 5 enforces tRP, tRC, tRRD and global recovery. |
+| `HOST_COLUMN_QUERY` | Query Phase 5 for READ or WRITE at captured column. | Row hit or accepted ACTIVE. | If host gate and timing allow, register READ/WRITE into `COMMAND_PRESENT`. If tREFI is due and refresh is pending, park the accepted host request for refresh and reclassification. | Phase 5 enforces tRCD and global timing. The refresh source must provide a request before/at its deadline. |
+| `DP_START` | Assert `dp_start_valid` with captured bank, column, operation, payload and strobe. | Accepted READ/WRITE. | Start handshake to wait, or directly to response if `dp_done` coincides. | Payload remains held through operation completion. No bounded start latency is assumed. |
+| `DP_WAIT` | Wait for the external datapath's full BL4 completion. | Datapath start accepted without simultaneous completion. | `dp_done` captures data/error and enters response. | Maintenance cannot preempt an outstanding datapath operation. Without a bounded completion contract, tRAS deadline protection cannot be guaranteed. |
+| `HOST_RESPONSE` | Hold read data and error status; assert response valid. | Datapath completion. | Host response handshake. | Response fields stable until accepted. One request remains outstanding through response acceptance. |
+| `REFRESH_PRE_ALL_QUERY` | Query PRECHARGE ALL first. | Accepted refresh request selected by arbitration or a completed single-bank fallback. | Legal plus maintenance gate to `COMMAND_PRESENT`; bank-specific violation to bank scan. | Global violations and closed gates cause retry. PRECHARGE ALL is never forced. |
+| `REFRESH_BANK_SCAN` | Scan active banks and query each single-bank PRECHARGE. | PRECHARGE ALL is blocked by bank-specific tRAS/tWR/read-to-precharge status. | Legal bank to `COMMAND_PRESENT`; scan wrap returns to all-bank query. | Global timing waits retry. A legal bank waits here if the separate maintenance gate is closed. |
+| `REFRESH_WAIT_IDLE` | Wait until Phase 4 reports all banks idle. | Accepted PRECHARGE ALL. | No active banks to AUTO REFRESH query. | AUTO REFRESH is additionally checked by Phase 5 for tRP and global restrictions. |
+| `REFRESH_AUTO_QUERY` | Query and gate AUTO REFRESH. | All banks idle after refresh precharge. | Approved legal query registers AUTO REFRESH in `COMMAND_PRESENT`. | Waits for tRP/tRFC/tMRD constraints or `refresh_timing_approved`. |
+| `REFRESH_RECOVERY` | Wait for Phase 5 `refresh_recovery_done`. | Accepted AUTO REFRESH. | Recovery level high pulses service done, clears pending, returns to arbitration. | A NOP legality query is never used as evidence of tRFC completion. |
+| `TRAS_PRE_QUERY` | Query PRECHARGE for the selected warning/deadline bank. | Warning/deadline selected by arbitration. | Legal maintenance-approved query registers PRECHARGE in `COMMAND_PRESENT`. | Never overrides Phase 5; stays pending if PRECHARGE is not yet legal. Deadline indication does not authorize an illegal command. |
 
-## Timing Approval and Unresolved Values
+All states have no independent timeout that fabricates command acceptance or abandons a request. The testbench has bounded watchdogs. In hardware, progress depends on the downstream command stage, timing becoming legal, and the datapath completing under its integration contract.
 
-Phase 6 does not modify or silently approve `T_MRD_CYCLES`, `TREAD_PRECHARGE_CYCLES`, or any other Phase 5 timing constant. `host_timing_approved` and `refresh_timing_approved` are separate external integration decisions, not outcomes of simulation. Phase-5-legal safety PRECHARGE is independently allowed as described above. Initialization uses Phase 2's existing sequence and remains separate from normal timing approval.
+## Arbitration Priority
 
-## Exact File Plan
+| Priority | Work | Rule |
+|---:|---|---|
+| 1 | Initialization | While `initialization_done` is low, only valid Phase 2 commands are selected. Host and refresh admission are blocked. |
+| 2 | Finish accepted host transaction | Once a host request has been accepted, its command sequence, datapath transfer, and response handshake complete without preemption. A refresh request may latch meanwhile. |
+| 3 | Pending refresh | Stop admitting new host requests. Close banks and service AUTO REFRESH once timing and approval allow. |
+| 4 | tRAS maximum maintenance | If no refresh is pending, select a warned bank and issue a Phase 5-legal PRECHARGE. |
+| 5 | New host request | Accept only when no maintenance is pending and the host approval gate is open. |
 
-Create:
+Refresh has priority over tRAS maintenance because a pending refresh closes all active banks through PRECHARGE ALL or legal single-bank fallback. Maintenance is never allowed to interrupt an accepted BL4 datapath operation. A host request that has not reached READ/WRITE may be parked if Phase 5 reports tREFI due and a refresh is pending; after refresh recovery it is reclassified from Phase 4 bank state and resumes. This preserves the accepted host request. It also means safety cannot be guaranteed if the external datapath can stall without bound.
 
-- `rtl/controller/sdram_command_scheduler.sv`
-- `tb/unit/tb_sdram_command_scheduler.sv`
-- `docs/phase6_command_scheduler.md` (this architecture document)
-- `sim/scripts/run_phase6.ps1`
+## Timing and Maintenance Rules
 
-Modify for the required refresh-recovery status:
+The scheduler does not implement timing counters. It asks Phase 5 about each command before loading the command-present state. The timing audit documents the current package candidates (tRCD 2, tRP 2, tRAS minimum 5, tRC 7, tRRD 2, tRFC 7, tMRD 2, tWR 2 cycles from the final write beat, tREFI 781, and tRAS maximum 12,000 cycles) without changing them. The package marks these values pending project/datasheet approval; Phase 6 does not elevate that status.
 
-- `rtl/controller/sdram_timing_controller.sv`: add `refresh_recovery_done` derived from the existing accepted-AUTO-REFRESH age and `TRFC_CYCLES`; update the tRAS warning threshold to an 8-cycle lead only if the bounded datapath contract is approved; do not change timing values.
-- `tb/unit/tb_sdram_timing_controller.sv`: connect and test the dedicated status one cycle before and exactly at the tRFC boundary, and test the revised tRAS warning boundary if implemented.
-- `docs/phase5_timing_controller.md`: document the refresh status cycle convention, proposed warning lead, and datapath guarantee limitation.
+Phase 5 warns eight cycles before tRAS maximum in the current RTL, but the external datapath has no bounded `dp_start_ready` or `dp_done` contract. The scheduler finishes an accepted host operation before maintenance and never forces an illegal PRECHARGE. Therefore the eight-cycle warning is a candidate lead, and this design cannot guarantee that PRECHARGE occurs before the maximum under arbitrary datapath stalls.
 
-No changes are planned to `sdram_pkg.sv`, Phase 2 initialization RTL, Phase 3 decoder RTL, Phase 4 bank-manager RTL, or timing constants. No refresh controller, datapath, physical pin driver, or UVM components will be created.
+## Required Verification Properties
 
-**Implementation gate:** Await final architecture review approval. No RTL changes have been made for Phase 6.
+The Phase 6 testbench checks command stability and exactly-once acceptance during backpressure, initialization priority, one-entry host buffering, row hit/miss/conflict flow, full 64-bit/8-bit datapath fields, response stability, refresh fallback and recovery, maintenance priority, and timing approval. Phase 5 remains the authority for timing boundary behavior. Every wait in the testbench has a finite cycle bound and the runner has a wall-clock timeout.
