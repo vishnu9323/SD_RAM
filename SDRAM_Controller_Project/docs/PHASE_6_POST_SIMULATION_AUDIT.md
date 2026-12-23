@@ -52,11 +52,11 @@ The exact part is MT48LC16M16A2FG-75-IT. Micron Rev. W (05/15 EN), Table 12 and 
 | tREFI | 64 ms / 8,192 rows = 7.8125 us | floor(7.8125 us / 10 ns) = 781 | 781 |
 | tRAS maximum | 120,000 ns | 12,000 | 12,000 |
 | Power-up pause | 100 us initialization requirement | 10,000 | 10,000 |
-| BL4/CL2 READ-to-manual-PRECHARGE | Figure 45: READ at T2, PRECHARGE at T6 | 4 | 4 |
+| BL4/CL2 READ-to-manual-PRECHARGE | Figure 43: READ at T2, PRECHARGE at T6 (Figure 45 is BL1) | 4 | 4 |
 
 Table 13 lists tMRD as two clocks, while its note 21 says JEDEC and PC100 specify three clocks. The project targets 100 MHz and has earlier Phase 2 documentation/tests that used three. This is an explicit sign-off item; the existing two-cycle candidate was not changed. Timing package status flags remain `TIMING_PENDING`, so the datasheet comparison is not treated as project approval.
 
-Source: [Micron MT48LC16M16A2 datasheet, Rev. W, PDF](https://datasheet.ersaelectronics.com/static/datasheets/micron-technology/micron-technology-mt48lc16m16a2fg-75-it-d-tr.pdf), especially Tables 12–13 and Figure 45.
+Source: local [Micron MT48LC16M16A2FG-75-IT datasheet, Rev. W](datasheets/micron/micron-technology-mt48lc16m16a2fg-75-it-d-tr.pdf), especially Tables 12–13 and Figure 43. Figure 45's BL1 example is not used for the BL4 candidate.
 
 ## Verification Results
 
