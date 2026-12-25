@@ -36,6 +36,7 @@ module tb_phase6_6_integration;
 
     logic dp_start_valid;
     logic dp_start_ready;
+    logic dp_busy;
     logic dp_is_write;
     logic [HOST_WRITE_DATA_WIDTH-1:0] dp_write_data;
     logic [HOST_WRITE_STROBE_WIDTH-1:0] dp_write_strobe;
@@ -62,6 +63,10 @@ module tb_phase6_6_integration;
     logic previous_refresh_approval;
     logic previous_maintenance_approval;
     logic previous_timing_allowed;
+    logic selected_host_approval;
+    logic selected_refresh_approval;
+    logic selected_maintenance_approval;
+    logic selected_phase5_approval;
 
     localparam logic [3:0] SCH_REFRESH_PRE_QUERY  = 4'd9;
     localparam logic [3:0] SCH_REFRESH_BANK_SCAN  = 4'd10;
@@ -69,6 +74,15 @@ module tb_phase6_6_integration;
     localparam logic [3:0] SCH_TRAS_PRE_QUERY     = 4'd14;
 
     always #5 clk = ~clk;
+
+    always @(posedge clk or negedge reset_n) begin
+        if (!reset_n)
+            dp_busy <= 1'b0;
+        else if (dp_done)
+            dp_busy <= 1'b0;
+        else if (dp_start_valid && dp_start_ready)
+            dp_busy <= 1'b1;
+    end
 
     sdram_controller_top #(
         .INIT_POWERUP_DELAY_CYCLES(8)
@@ -102,6 +116,8 @@ module tb_phase6_6_integration;
         .sdram_dq(sdram_dq),
         .dp_start_valid(dp_start_valid),
         .dp_start_ready(dp_start_ready),
+        .dp_desc_ready(dp_start_ready),
+        .dp_busy(dp_busy),
         .dp_is_write(dp_is_write),
         .dp_write_data(dp_write_data),
         .dp_write_strobe(dp_write_strobe),
@@ -125,23 +141,56 @@ module tb_phase6_6_integration;
             previous_refresh_approval <= 1'b0;
             previous_maintenance_approval <= 1'b0;
             previous_timing_allowed <= 1'b0;
+            selected_host_approval <= 1'b0;
+            selected_refresh_approval <= 1'b0;
+            selected_maintenance_approval <= 1'b0;
+            selected_phase5_approval <= 1'b0;
         end else begin
+            if (initialization_done &&
+                dut.command_scheduler.timing_command_allowed) begin
+                case (scheduler_state)
+                    4'd3, 4'd4, 4'd5: begin
+                        if (host_timing_approved) begin
+                            selected_host_approval <= 1'b1;
+                            selected_phase5_approval <= 1'b1;
+                        end
+                    end
+                    4'd9, 4'd10, 4'd14: begin
+                        if (maintenance_timing_approved) begin
+                            selected_maintenance_approval <= 1'b1;
+                            selected_phase5_approval <= 1'b1;
+                        end
+                    end
+                    4'd12: begin
+                        if (refresh_timing_approved) begin
+                            selected_refresh_approval <= 1'b1;
+                            selected_phase5_approval <= 1'b1;
+                        end
+                    end
+                    default: begin
+                    end
+                endcase
+            end
             if (initialization_done && command_issued) begin
                 case (cmd_command)
                     COMMAND_ACTIVE, COMMAND_READ, COMMAND_WRITE:
-                        check(previous_host_approval,
+                        check(selected_host_approval,
                               "host command issue must follow host-class approval at selection");
                     COMMAND_PRECHARGE:
-                        check(previous_host_approval || previous_maintenance_approval,
+                        check(selected_host_approval || selected_maintenance_approval,
                               "PRECHARGE issue must follow host or maintenance approval at selection");
                     COMMAND_AUTO_REFRESH:
-                        check(previous_refresh_approval,
+                        check(selected_refresh_approval,
                               "AUTO REFRESH issue must follow refresh approval at selection");
                     default: begin
                     end
                 endcase
-                check(previous_timing_allowed,
+                check(selected_phase5_approval,
                       "normal command issue must follow Phase 5 timing approval at selection");
+                selected_host_approval <= 1'b0;
+                selected_refresh_approval <= 1'b0;
+                selected_maintenance_approval <= 1'b0;
+                selected_phase5_approval <= 1'b0;
             end
             previous_host_approval <= host_timing_approved;
             previous_refresh_approval <= refresh_timing_approved;
@@ -179,6 +228,17 @@ module tb_phase6_6_integration;
 
     task automatic accept_command(input sdram_command_t expected_command);
         begin
+            if ((expected_command == COMMAND_READ) ||
+                (expected_command == COMMAND_WRITE)) begin
+                wait (dp_start_valid === 1'b1);
+                check(dp_is_write == (expected_command == COMMAND_WRITE),
+                      "pre-armed descriptor direction matches the column command");
+                dp_start_ready = 1'b1;
+                @(posedge clk);
+                #1;
+                @(negedge clk);
+                dp_start_ready = 1'b0;
+            end
             wait (cmd_valid === 1'b1);
             #1;
             check(cmd_command == expected_command, "unexpected command at physical boundary");
@@ -215,9 +275,10 @@ module tb_phase6_6_integration;
 
     task automatic accept_dp_start(input logic expected_write);
         begin
-            wait (dp_start_valid === 1'b1);
+            check(dp_busy && !dp_start_valid,
+                  "accepted column command consumes the pre-armed descriptor");
             check(dp_is_write == expected_write, "datapath operation direction mismatch");
-            check(dp_bank == 2'b01 && dp_column == 9'h003,
+            check(dp_bank == 2'b01 && dp_column == 9'h000,
                   "datapath address did not preserve accepted host request");
             if (expected_write) begin
                 check(dp_write_data == 64'hA55A_0123_4567_89AB,
@@ -225,12 +286,6 @@ module tb_phase6_6_integration;
                 check(dp_write_strobe == 8'hFF,
                       "write strobe did not pass through top boundary");
             end
-            @(negedge clk);
-            dp_start_ready = 1'b1;
-            @(posedge clk);
-            #1;
-            @(negedge clk);
-            dp_start_ready = 1'b0;
         end
     endtask
 
@@ -326,7 +381,7 @@ module tb_phase6_6_integration;
         check(accepted_auto_refresh_count == 2,
               "initialization refresh commands must reach the physical pins");
 
-        send_host(1'b1, {2'b01, 13'h0012, 9'h003});
+        send_host(1'b1, {2'b01, 13'h0012, 9'h000});
         accept_command(COMMAND_ACTIVE);
         accept_command(COMMAND_READ);
         accept_dp_start(1'b0);
@@ -336,7 +391,7 @@ module tb_phase6_6_integration;
         // progress. Refresh is accepted and remains pending, then wins arbiter
         // priority after the datapath completion and host response handshake.
         repeat (600) @(posedge clk);
-        send_host(1'b1, {2'b01, 13'h0012, 9'h003});
+        send_host(1'b1, {2'b01, 13'h0012, 9'h000});
         accept_command(COMMAND_READ);
         accept_dp_start(1'b0);
         repeat (250) @(posedge clk);
@@ -361,7 +416,7 @@ module tb_phase6_6_integration;
         wait (refresh_service_done_count == 1);
         check(!refresh_request_overflow, "refresh overflow must remain clear in bounded scenario");
 
-        send_host(1'b0, {2'b01, 13'h0012, 9'h003});
+        send_host(1'b0, {2'b01, 13'h0012, 9'h000});
         accept_command(COMMAND_ACTIVE);
         accept_command(COMMAND_WRITE);
         accept_dp_start(1'b1);

@@ -39,6 +39,7 @@ module tb_sdram_refresh_integration;
     logic [SDRAM_ADDR_PIN_WIDTH-1:0] cmd_address;
     logic dp_start_valid;
     logic dp_start_ready;
+    logic dp_busy;
     logic dp_is_write;
     logic [HOST_WRITE_DATA_WIDTH-1:0] dp_write_data;
     logic [HOST_WRITE_STROBE_WIDTH-1:0] dp_write_strobe;
@@ -72,6 +73,15 @@ module tb_sdram_refresh_integration;
 
     always #5 clk = ~clk;
 
+    always @(posedge clk or negedge reset_n) begin
+        if (!reset_n)
+            dp_busy <= 1'b0;
+        else if (dp_done)
+            dp_busy <= 1'b0;
+        else if (dp_start_valid && dp_start_ready)
+            dp_busy <= 1'b1;
+    end
+
     sdram_command_scheduler dut (
         .clk(clk),
         .reset_n(reset_n),
@@ -96,6 +106,7 @@ module tb_sdram_refresh_integration;
         .cmd_address(cmd_address),
         .dp_start_valid(dp_start_valid),
         .dp_start_ready(dp_start_ready),
+        .dp_busy(dp_busy),
         .dp_is_write(dp_is_write),
         .dp_write_data(dp_write_data),
         .dp_write_strobe(dp_write_strobe),
@@ -350,7 +361,7 @@ module tb_sdram_refresh_integration;
         host_timing_approved = 1'b1;
         host_request.request_valid = 1'b1;
         host_request.read_not_write = 1'b1;
-        host_request.address = {2'd2, 13'h0234, 9'h155};
+        host_request.address = {2'd2, 13'h0234, 9'h154};
         host_request.response_ready = 1'b0;
         tick();
         require(dut.host_active === 1'b1,
@@ -362,13 +373,13 @@ module tb_sdram_refresh_integration;
         wait_for_count(3, TEST_INTERVAL_CYCLES + 5, 0);
         wait_for_state(SCH_ARBITRATE, 5);
         require(dut.host_active === 1'b1 && dut.refresh_pending === 1'b1 &&
-                dut.stored_host.address === {2'd2, 13'h0234, 9'h155},
+                dut.stored_host.address === {2'd2, 13'h0234, 9'h154},
                 "real tREFI parks the accepted host request without losing its fields");
         wait_for_count(3, 20, 1);
         wait_for_count(3, TRFC_CYCLES + 5, 2);
         wait_for_state(SCH_HOST_ACTIVE_QUERY, 10);
         require(dut.host_active === 1'b1 &&
-                dut.stored_host.address === {2'd2, 13'h0234, 9'h155},
+                dut.stored_host.address === {2'd2, 13'h0234, 9'h154},
                 "host request is reclassified with its original address after refresh");
         repeat (3) begin
             tick();
@@ -390,26 +401,28 @@ module tb_sdram_refresh_integration;
         tick();
         wait_for_state(SCH_HOST_COLUMN_QUERY, 20);
         elapsed = 0;
+        wait_for_state(SCH_DP_START, 20);
+        require(dp_start_valid && dp_bank === 2'd2 && dp_column === 9'h154,
+                "preserved host request offers the matching descriptor before READ");
+        dp_start_ready = 1'b1;
+        tick();
+        @(negedge clk);
+        dp_start_ready = 1'b0;
+        elapsed = 0;
         while (!cmd_valid && elapsed < 20) begin
             tick();
             elapsed = elapsed + 1;
         end
         require(cmd_valid && cmd_command === COMMAND_READ && cmd_bank === 2'd2 &&
-                cmd_address[SDRAM_COLUMN_ADDR_WIDTH-1:0] === 9'h155,
-                "preserved host request resumes with its original READ column");
+                cmd_address[SDRAM_COLUMN_ADDR_WIDTH-1:0] === 9'h154,
+                "preserved host request resumes with its original aligned READ column");
         tick();
-        require(scheduler_state === SCH_DP_START,
-                "resumed host READ starts its datapath operation");
-        dp_start_ready = 1'b1;
-        tick();
-        @(negedge clk);
-        dp_start_ready = 1'b0;
         dp_done = 1'b1;
         tick();
         @(negedge clk);
         dp_done = 1'b0;
-        require(scheduler_state === SCH_HOST_RESPONSE,
-                "resumed host operation completes normally after refresh");
+        require(scheduler_state === SCH_ARBITRATE && host_response.response_valid,
+                "resumed host operation completes into the decoupled response register");
         host_request.response_ready = 1'b1;
         tick();
         @(negedge clk);

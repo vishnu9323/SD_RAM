@@ -42,6 +42,21 @@ module sdram_controller_top #(
     output logic [1:0]                         sdram_dqm,
     inout  wire [SDRAM_DATA_WIDTH-1:0]         sdram_dq,
 
+    output logic                               dp_desc_valid,
+    input  logic                               dp_desc_ready,
+    output logic                               dp_desc_write,
+    output logic [HOST_WRITE_DATA_WIDTH-1:0]   dp_desc_write_data,
+    output logic [HOST_WRITE_STROBE_WIDTH-1:0] dp_desc_write_strobe,
+    output logic [SDRAM_BANK_ADDR_WIDTH-1:0]   dp_desc_bank,
+    output logic [SDRAM_COLUMN_ADDR_WIDTH-1:0] dp_desc_column,
+    input  logic                               dp_busy,
+    output logic                               dp_cancel,
+    output logic                               dp_column_fire,
+    output logic                               dp_command_match,
+    output logic                               dp_command_mismatch,
+    output logic                               dp_cancel_rejected,
+    output logic                               dp_protocol_error,
+    // Deprecated aliases retained so the historical top-level regression still compiles.
     output logic                               dp_start_valid,
     input  logic                               dp_start_ready,
     output logic                               dp_is_write,
@@ -74,6 +89,7 @@ module sdram_controller_top #(
     logic refresh_req_ready;
     logic refresh_service_done;
     logic refresh_command_accepted;
+    logic physical_cmd_ready;
 
     sdram_init #(
         .POWERUP_DELAY_CYCLES(INIT_POWERUP_DELAY_CYCLES)
@@ -113,6 +129,20 @@ module sdram_controller_top #(
         .cmd_command(cmd_command),
         .cmd_bank(cmd_bank),
         .cmd_address(cmd_address),
+        .dp_desc_valid(dp_desc_valid),
+        .dp_desc_ready(dp_desc_ready),
+        .dp_desc_write(dp_desc_write),
+        .dp_desc_write_data(dp_desc_write_data),
+        .dp_desc_write_strobe(dp_desc_write_strobe),
+        .dp_desc_bank(dp_desc_bank),
+        .dp_desc_column(dp_desc_column),
+        .dp_busy(dp_busy),
+        .dp_cancel(dp_cancel),
+        .dp_column_fire(dp_column_fire),
+        .dp_command_match(dp_command_match),
+        .dp_command_mismatch(dp_command_mismatch),
+        .dp_cancel_rejected(dp_cancel_rejected),
+        .dp_protocol_error(dp_protocol_error),
         .dp_start_valid(dp_start_valid),
         .dp_start_ready(dp_start_ready),
         .dp_is_write(dp_is_write),
@@ -143,8 +173,8 @@ module sdram_controller_top #(
         .clk(clk),
         .reset_n(reset_n),
         .cke_in(init_cke),
-        .cmd_valid(cmd_valid),
-        .cmd_ready(cmd_ready),
+        .cmd_valid(cmd_valid && !dp_cancel),
+        .cmd_ready(physical_cmd_ready),
         .cmd_command(cmd_command),
         .cmd_bank(cmd_bank),
         .cmd_address(cmd_address),
@@ -160,6 +190,10 @@ module sdram_controller_top #(
         .sdram_a(sdram_a),
         .sdram_dqm(sdram_dqm)
     );
+
+    // A column command is physically presented only when its descriptor is
+    // armed and matching, and never on a cycle where the scheduler cancels it.
+    assign cmd_ready = physical_cmd_ready && !dp_cancel;
 
     assign refresh_command_accepted = initialization_done && command_issued &&
         (cmd_command == COMMAND_AUTO_REFRESH);

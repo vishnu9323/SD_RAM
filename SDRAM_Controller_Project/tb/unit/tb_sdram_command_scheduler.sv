@@ -44,6 +44,7 @@ module tb_sdram_command_scheduler;
     logic [SDRAM_ADDR_PIN_WIDTH-1:0] cmd_address;
     logic dp_start_valid;
     logic dp_start_ready;
+    logic dp_busy;
     logic dp_is_write;
     logic [HOST_WRITE_DATA_WIDTH-1:0] dp_write_data;
     logic [HOST_WRITE_STROBE_WIDTH-1:0] dp_write_strobe;
@@ -95,6 +96,7 @@ module tb_sdram_command_scheduler;
         .cmd_address(cmd_address),
         .dp_start_valid(dp_start_valid),
         .dp_start_ready(dp_start_ready),
+        .dp_busy(dp_busy),
         .dp_is_write(dp_is_write),
         .dp_write_data(dp_write_data),
         .dp_write_strobe(dp_write_strobe),
@@ -113,6 +115,15 @@ module tb_sdram_command_scheduler;
     initial begin
         clk = 1'b0;
         forever #(CLOCK_PERIOD_NS/2) clk = ~clk;
+    end
+
+    always @(posedge clk or negedge reset_n) begin
+        if (!reset_n)
+            dp_busy <= 1'b0;
+        else if (dp_done)
+            dp_busy <= 1'b0;
+        else if (dp_start_valid && dp_start_ready)
+            dp_busy <= 1'b1;
     end
 
     always @(posedge clk) begin
@@ -171,6 +182,12 @@ module tb_sdram_command_scheduler;
         input logic [SDRAM_COLUMN_ADDR_WIDTH-1:0] column
     );
         pack_address = {bank, row, column};
+    endfunction
+
+    function automatic logic [SDRAM_COLUMN_ADDR_WIDTH-1:0] aligned_column(
+        input logic [SDRAM_COLUMN_ADDR_WIDTH-1:0] column
+    );
+        aligned_column = {column[SDRAM_COLUMN_ADDR_WIDTH-1:2], 2'b00};
     endfunction
 
     task automatic require(input logic condition, input string message);
@@ -270,7 +287,7 @@ module tb_sdram_command_scheduler;
             @(negedge clk);
             host_request.request_valid = 1'b1;
             host_request.read_not_write = read_not_write;
-            host_request.address = pack_address(bank, row, column);
+            host_request.address = pack_address(bank, row, aligned_column(column));
             host_request.write_data = write_data;
             host_request.write_strobe = write_strobe;
             host_request.response_ready = 1'b0;
@@ -304,9 +321,27 @@ module tb_sdram_command_scheduler;
         logic saved_host_gate;
         logic saved_maintenance_gate;
         logic [SDRAM_BANK_COUNT-1:0] active_before;
+        logic [SDRAM_ADDR_PIN_WIDTH-1:0] normalized_address;
         begin
             saved_host_gate = host_timing_approved;
             saved_maintenance_gate = maintenance_timing_approved;
+            normalized_address = expected_address;
+            if ((expected_command == COMMAND_READ) ||
+                (expected_command == COMMAND_WRITE))
+                normalized_address = {4'b0000,
+                    aligned_column(expected_address[SDRAM_COLUMN_ADDR_WIDTH-1:0])};
+            if ((expected_command == COMMAND_READ) ||
+                (expected_command == COMMAND_WRITE)) begin
+                wait (dp_start_valid === 1'b1);
+                require(dp_bank === expected_bank &&
+                        dp_column === normalized_address[SDRAM_COLUMN_ADDR_WIDTH-1:0],
+                        "pre-armed descriptor matches the requested column command");
+                @(negedge clk);
+                dp_start_ready = 1'b1;
+                tick();
+                @(negedge clk);
+                dp_start_ready = 1'b0;
+            end
             cmd_ready = 1'b0;
             elapsed = 0;
             while (!cmd_valid && elapsed < limit) begin
@@ -317,9 +352,9 @@ module tb_sdram_command_scheduler;
                     $sformatf("command %0d becomes valid within %0d cycles",
                               expected_command, limit));
             require(cmd_command === expected_command && cmd_bank === expected_bank &&
-                    cmd_address === expected_address,
+                    cmd_address === normalized_address,
                     $sformatf("expected command %0d bank %0d address %h, got %0d/%0d/%h",
-                              expected_command, expected_bank, expected_address,
+                              expected_command, expected_bank, normalized_address,
                               cmd_command, cmd_bank, cmd_address));
             before_fire = command_fire_count;
             active_before = dut.bank_active_vector;
@@ -332,7 +367,7 @@ module tb_sdram_command_scheduler;
             repeat (stall_cycles) begin
                 tick();
                 require(cmd_valid && cmd_command === expected_command &&
-                        cmd_bank === expected_bank && cmd_address === expected_address,
+                        cmd_bank === expected_bank && cmd_address === normalized_address,
                         "registered command payload stays stable while cmd_ready is low");
                 require(dut.bank_active_vector === active_before,
                         "Phase 4 bank state does not change before command acceptance");
@@ -344,7 +379,7 @@ module tb_sdram_command_scheduler;
             cmd_ready = 1'b1;
             #1;
             require(cmd_valid && cmd_command === expected_command &&
-                    cmd_bank === expected_bank && cmd_address === expected_address,
+                    cmd_bank === expected_bank && cmd_address === normalized_address,
                     "locked command remains present when ready rises");
             @(posedge clk);
             #1;
@@ -393,10 +428,10 @@ module tb_sdram_command_scheduler;
     );
         integer before_done;
         begin
-            wait_state(SCH_DP_START, 100);
-            require(dp_start_valid === 1'b1 &&
+            wait_state(SCH_DP_WAIT, 100);
+            require(dp_busy && !dp_start_valid &&
                     dp_is_write === expect_write && dp_bank === expected_bank &&
-                    dp_column === expected_column,
+                    dp_column === aligned_column(expected_column),
                     "datapath start carries captured direction, bank, and column");
             if (expect_write)
                 require(dp_write_data === expected_write_data &&
@@ -405,20 +440,14 @@ module tb_sdram_command_scheduler;
 
             repeat (start_stall_cycles) begin
                 tick();
-                require(dp_start_valid && dp_bank === expected_bank &&
-                        dp_column === expected_column,
-                        "datapath start and address remain stable while not ready");
+                require(dp_busy && dp_bank === expected_bank &&
+                        dp_column === aligned_column(expected_column),
+                        "datapath descriptor remains active during completion wait");
                 if (expect_write)
                     require(dp_write_data === expected_write_data &&
                             dp_write_strobe === expected_strobe,
                             "write payload remains stable during start backpressure");
             end
-
-            @(negedge clk);
-            dp_start_ready = 1'b1;
-            tick();
-            @(negedge clk);
-            dp_start_ready = 1'b0;
 
             if (expect_write) begin
                 dp_write_burst_complete = 1'b1;
@@ -492,6 +521,9 @@ module tb_sdram_command_scheduler;
             end
             require(scheduler_state === SCH_DP_START,
                     "host command sequence reaches datapath start within its bound");
+            accept_expected_command(dp_is_write ? COMMAND_WRITE : COMMAND_READ,
+                                    dp_bank, {4'b0000, dp_column}, 0, 0,
+                                    max_cycles);
         end
     endtask
 

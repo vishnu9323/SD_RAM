@@ -32,6 +32,21 @@ module sdram_command_scheduler (
     output logic [SDRAM_BANK_ADDR_WIDTH-1:0] cmd_bank,
     output logic [SDRAM_ADDR_PIN_WIDTH-1:0]  cmd_address,
 
+    output logic                             dp_desc_valid,
+    input  logic                             dp_desc_ready,
+    output logic                             dp_desc_write,
+    output logic [HOST_WRITE_DATA_WIDTH-1:0] dp_desc_write_data,
+    output logic [HOST_WRITE_STROBE_WIDTH-1:0] dp_desc_write_strobe,
+    output logic [SDRAM_BANK_ADDR_WIDTH-1:0] dp_desc_bank,
+    output logic [SDRAM_COLUMN_ADDR_WIDTH-1:0] dp_desc_column,
+    input  logic                             dp_busy,
+    output logic                             dp_cancel,
+    output logic                             dp_column_fire,
+    output logic                             dp_command_match,
+    output logic                             dp_command_mismatch,
+    output logic                             dp_cancel_rejected,
+    output logic                             dp_protocol_error,
+    // Compatibility aliases retained for the historical Phase 1–6.6 testbenches.
     output logic                             dp_start_valid,
     input  logic                             dp_start_ready,
     output logic                             dp_is_write,
@@ -90,6 +105,17 @@ module sdram_command_scheduler (
 
     host_request_t stored_host;
     logic host_active;
+    logic descriptor_active;
+    logic transfer_active;
+    logic descriptor_write;
+    logic [SDRAM_BANK_ADDR_WIDTH-1:0] descriptor_bank;
+    logic [SDRAM_COLUMN_ADDR_WIDTH-1:0] descriptor_column;
+    logic [HOST_WRITE_DATA_WIDTH-1:0] descriptor_write_data;
+    logic [HOST_WRITE_STROBE_WIDTH-1:0] descriptor_write_strobe;
+    logic response_valid_reg;
+    logic maintenance_preempt;
+    logic descriptor_ready_effective;
+    logic column_command_candidate;
     logic refresh_pending;
     logic refresh_service_done_reg;
     logic [SDRAM_BANK_ADDR_WIDTH-1:0] scan_bank;
@@ -266,7 +292,7 @@ module sdram_command_scheduler (
     end
 
     assign command_fire = cmd_valid && cmd_ready;
-    assign cmd_valid = (state == SCH_COMMAND_PRESENT);
+    assign cmd_valid = (state == SCH_COMMAND_PRESENT) && !dp_cancel;
     assign cmd_command = pending_command;
     assign cmd_bank = pending_bank;
     assign cmd_address = pending_address;
@@ -284,19 +310,56 @@ module sdram_command_scheduler (
     assign violation_code = timing_code;
     assign violation_bank = timing_violation_bank;
 
-    assign dp_start_valid = (state == SCH_DP_START);
-    assign dp_is_write = !stored_host.read_not_write;
-    assign dp_write_data = stored_host.write_data;
-    assign dp_write_strobe = stored_host.write_strobe;
-    assign dp_bank = host_active ? decoded_bank : '0;
-    assign dp_column = host_active ? decoded_column : '0;
+    assign maintenance_preempt = refresh_pending || refresh_request_accept ||
+        (tras_warning != '0) || (tras_deadline != '0);
+
+    assign dp_desc_valid = (state == SCH_DP_START) && !maintenance_preempt &&
+        !dp_protocol_error;
+    assign dp_desc_write = !stored_host.read_not_write;
+    assign dp_desc_write_data = stored_host.write_data;
+    assign dp_desc_write_strobe = stored_host.write_strobe;
+    assign dp_desc_bank = host_active ? decoded_bank : '0;
+    assign dp_desc_column = host_active ? decoded_column : '0;
+    assign dp_start_valid = dp_desc_valid;
+    assign dp_is_write = dp_desc_write;
+    assign dp_write_data = dp_desc_write_data;
+    assign dp_write_strobe = dp_desc_write_strobe;
+    assign dp_bank = dp_desc_bank;
+    assign dp_column = dp_desc_column;
+    assign descriptor_ready_effective =
+        (dp_desc_ready === 1'b1) || (dp_start_ready === 1'b1);
+    assign column_command_candidate = (state == SCH_COMMAND_PRESENT) &&
+                                      (pending_action == ACTION_HOST_COLUMN);
+
+    sdram_datapath_command_guard descriptor_command_guard (
+        .candidate_valid(column_command_candidate),
+        .descriptor_valid(descriptor_active),
+        .descriptor_write(descriptor_write),
+        .descriptor_bank(descriptor_bank),
+        .descriptor_column(descriptor_column),
+        .command(pending_command),
+        .command_bank(pending_bank),
+        .command_address(pending_address),
+        .command_match(dp_command_match),
+        .command_mismatch(dp_command_mismatch)
+    );
+    assign dp_column_fire = command_fire &&
+        (pending_action == ACTION_HOST_COLUMN) && dp_command_match;
+    assign dp_protocol_error = dp_done && !transfer_active;
+    assign dp_cancel = descriptor_active && !transfer_active &&
+        ((state == SCH_DP_START && maintenance_preempt) ||
+         (state == SCH_COMMAND_PRESENT &&
+          (maintenance_preempt || dp_command_mismatch)) ||
+         (dp_protocol_error && host_active));
+    assign dp_cancel_rejected = transfer_active && maintenance_preempt;
 
     assign host_response.request_ready =
         (state == SCH_ARBITRATE) && !host_active && initialization_done &&
         !init_cmd_valid && !refresh_pending && !refresh_req_valid &&
+        !response_valid_reg &&
         (tras_warning == '0) && (tras_deadline == '0) &&
         host_timing_approved;
-    assign host_response.response_valid = (state == SCH_HOST_RESPONSE);
+    assign host_response.response_valid = response_valid_reg;
     assign host_response.read_data = response_data;
     assign host_response.error_status = response_error;
 
@@ -319,6 +382,14 @@ module sdram_command_scheduler (
             pending_address <= '0;
             stored_host <= '0;
             host_active <= 1'b0;
+            descriptor_active <= 1'b0;
+            transfer_active <= 1'b0;
+            descriptor_write <= 1'b0;
+            descriptor_bank <= '0;
+            descriptor_column <= '0;
+            descriptor_write_data <= '0;
+            descriptor_write_strobe <= '0;
+            response_valid_reg <= 1'b0;
             refresh_pending <= 1'b0;
             refresh_service_done_reg <= 1'b0;
             scan_bank <= '0;
@@ -327,6 +398,11 @@ module sdram_command_scheduler (
             response_error <= 1'b0;
         end else begin
             refresh_service_done_reg <= 1'b0;
+
+            if (response_valid_reg && host_request.response_ready) begin
+                response_valid_reg <= 1'b0;
+                stored_host <= '0;
+            end
 
             if (refresh_request_accept)
                 refresh_pending <= 1'b1;
@@ -361,16 +437,50 @@ module sdram_command_scheduler (
                                     tras_bank <= bank_index[SDRAM_BANK_ADDR_WIDTH-1:0];
                         end
                         state <= SCH_TRAS_PRE_QUERY;
+                    end else if (host_active) begin
+                        state <= SCH_HOST_CLASSIFY;
                     end else if (host_request.request_valid &&
                                  host_response.request_ready) begin
                         stored_host <= host_request;
-                        host_active <= 1'b1;
-                        state <= SCH_HOST_CLASSIFY;
+                        if (host_request.address[1:0] != 2'b00) begin
+                            response_data <= '0;
+                            response_error <= 1'b1;
+                            response_valid_reg <= 1'b1;
+                            host_active <= 1'b0;
+                            state <= SCH_ARBITRATE;
+                        end else begin
+                            host_active <= 1'b1;
+                            state <= SCH_HOST_CLASSIFY;
+                        end
                     end
                 end
 
                 SCH_COMMAND_PRESENT: begin
-                    if (command_fire) begin
+                    if (pending_action == ACTION_HOST_COLUMN &&
+                        maintenance_preempt) begin
+                        pending_action <= ACTION_NONE;
+                        descriptor_active <= 1'b0;
+                        state <= SCH_ARBITRATE;
+                    end else if (pending_action == ACTION_HOST_COLUMN &&
+                                 dp_protocol_error) begin
+                        pending_action <= ACTION_NONE;
+                        descriptor_active <= 1'b0;
+                        host_active <= 1'b0;
+                        response_data <= '0;
+                        response_error <= 1'b1;
+                        response_valid_reg <= 1'b1;
+                        state <= SCH_ARBITRATE;
+                    end else if (pending_action == ACTION_HOST_COLUMN &&
+                                 dp_command_mismatch) begin
+                        pending_action <= ACTION_NONE;
+                        descriptor_active <= 1'b0;
+                        transfer_active <= 1'b0;
+                        host_active <= 1'b0;
+                        response_data <= '0;
+                        response_error <= 1'b1;
+                        response_valid_reg <= 1'b1;
+                        state <= SCH_ARBITRATE;
+                    end else if (command_fire) begin
                         pending_action <= ACTION_NONE;
                         case (pending_action)
                             ACTION_INIT:
@@ -383,7 +493,11 @@ module sdram_command_scheduler (
                                 state <= SCH_HOST_COLUMN_QUERY;
 
                             ACTION_HOST_COLUMN:
-                                state <= SCH_DP_START;
+                                begin
+                                    descriptor_active <= 1'b0;
+                                    transfer_active <= 1'b1;
+                                    state <= SCH_DP_WAIT;
+                                end
 
                             ACTION_REFRESH_PRE_ALL:
                                 state <= SCH_REFRESH_WAIT_IDLE;
@@ -453,7 +567,7 @@ module sdram_command_scheduler (
                         pending_bank <= timing_proposed_bank;
                         pending_address <= timing_proposed_address;
                         pending_action <= ACTION_HOST_COLUMN;
-                        state <= SCH_COMMAND_PRESENT;
+                        state <= SCH_DP_START;
                     end else if (timing_code == VIOL_T_REF &&
                                  (refresh_pending || refresh_request_accept)) begin
                         // Preserve the accepted host request, but let the
@@ -463,24 +577,43 @@ module sdram_command_scheduler (
                 end
 
                 SCH_DP_START: begin
-                    if (dp_start_valid && dp_start_ready) begin
-                        if (dp_done) begin
-                            response_data <= dp_read_data;
-                            response_error <= dp_error;
-                            host_active <= 1'b0;
-                            state <= SCH_HOST_RESPONSE;
-                        end else begin
-                            state <= SCH_DP_WAIT;
-                        end
+                    if (dp_protocol_error) begin
+                        descriptor_active <= 1'b0;
+                        host_active <= 1'b0;
+                        response_data <= '0;
+                        response_error <= 1'b1;
+                        response_valid_reg <= 1'b1;
+                        state <= SCH_ARBITRATE;
+                    end else if (maintenance_preempt) begin
+                        pending_action <= ACTION_NONE;
+                        descriptor_active <= 1'b0;
+                        state <= SCH_ARBITRATE;
+                    end else if (dp_desc_valid && descriptor_ready_effective) begin
+                        descriptor_active <= 1'b1;
+                        descriptor_write <= dp_desc_write;
+                        descriptor_bank <= dp_desc_bank;
+                        descriptor_column <= dp_desc_column;
+                        descriptor_write_data <= dp_desc_write_data;
+                        descriptor_write_strobe <= dp_desc_write_strobe;
+                        state <= SCH_COMMAND_PRESENT;
                     end
                 end
 
                 SCH_DP_WAIT: begin
-                    if (dp_done) begin
+                    if (dp_protocol_error) begin
+                        transfer_active <= 1'b0;
+                        host_active <= 1'b0;
+                        response_data <= '0;
+                        response_error <= 1'b1;
+                        response_valid_reg <= 1'b1;
+                        state <= SCH_ARBITRATE;
+                    end else if (dp_done && transfer_active) begin
                         response_data <= dp_read_data;
                         response_error <= dp_error;
                         host_active <= 1'b0;
-                        state <= SCH_HOST_RESPONSE;
+                        transfer_active <= 1'b0;
+                        response_valid_reg <= 1'b1;
+                        state <= SCH_ARBITRATE;
                     end
                 end
 
@@ -579,5 +712,39 @@ module sdram_command_scheduler (
             endcase
         end
     end
+
+endmodule
+
+// Combinational guard shared by the scheduler's physical command gate and the
+// Phase 7.1 unit regression. It deliberately does not update timing or bank
+// state; only the accepted-command handshake does that in Phase 5.
+module sdram_datapath_command_guard (
+    input  logic                             candidate_valid,
+    input  logic                             descriptor_valid,
+    input  logic                             descriptor_write,
+    input  logic [SDRAM_BANK_ADDR_WIDTH-1:0] descriptor_bank,
+    input  logic [SDRAM_COLUMN_ADDR_WIDTH-1:0] descriptor_column,
+    input  logic [3:0]                       command,
+    input  logic [SDRAM_BANK_ADDR_WIDTH-1:0] command_bank,
+    input  logic [SDRAM_ADDR_PIN_WIDTH-1:0]  command_address,
+    output logic                             command_match,
+    output logic                             command_mismatch
+);
+
+    import sdram_pkg::*;
+
+    logic command_is_write;
+    logic command_is_column;
+
+    assign command_is_write = (command == COMMAND_WRITE);
+    assign command_is_column = (command == COMMAND_READ) ||
+                               (command == COMMAND_WRITE);
+
+    assign command_match = candidate_valid && descriptor_valid &&
+        command_is_column && (descriptor_write == command_is_write) &&
+        (descriptor_bank == command_bank) &&
+        (descriptor_column == command_address[SDRAM_COLUMN_ADDR_WIDTH-1:0]) &&
+        (command_address[SDRAM_ADDR_PIN_WIDTH-1:SDRAM_COLUMN_ADDR_WIDTH] == '0);
+    assign command_mismatch = candidate_valid && !command_match;
 
 endmodule

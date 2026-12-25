@@ -217,16 +217,16 @@ module tb_sdram_scheduler_arch_audit;
         cmd_ready = 1'b1;
         wait_for_command(COMMAND_ACTIVE, 10);
         tick();
-        wait_for_command(COMMAND_READ, 20);
-        tick();
-        require(scheduler_state === SCH_DP_START,
-                "accepted READ starts its datapath operation");
+        require(scheduler_state === SCH_DP_START && dp_start_valid,
+                "READ descriptor is offered before the column command");
         dp_start_ready = 1'b1;
         tick();
         @(negedge clk);
         dp_start_ready = 1'b0;
+        wait_for_command(COMMAND_READ, 20);
+        tick();
         require(scheduler_state === SCH_DP_WAIT,
-                "accepted datapath start enters the externally bounded wait state");
+                "accepted READ command starts the external transfer wait state");
 
         elapsed = 0;
         while (!dut.tras_warning[0] && elapsed < TRAS_MAX_CYCLES_TB + 2) begin
@@ -251,28 +251,17 @@ module tb_sdram_scheduler_arch_audit;
         tick();
         @(negedge clk);
         dp_done = 1'b0;
-        require(scheduler_state === SCH_HOST_RESPONSE,
-                "datapath completion is captured after the late warning");
+        require(scheduler_state === SCH_ARBITRATE && host_response.response_valid,
+                "datapath completion enters a decoupled response register");
         repeat (2) begin
             tick();
-            require(scheduler_state === SCH_HOST_RESPONSE && !cmd_valid,
-                    "host response backpressure also delays maintenance without unsafe command");
+            require(host_response.response_valid &&
+                    scheduler_state === SCH_TRAS_PRE_QUERY && !cmd_valid,
+                    "response backpressure does not stop maintenance arbitration");
         end
 
-        @(negedge clk);
-        host_request.response_ready = 1'b1;
         host_timing_approved = 1'b0;
         cmd_ready = 1'b0;
-        tick();
-        @(negedge clk);
-        host_request.response_ready = 1'b0;
-        require(scheduler_state === SCH_ARBITRATE,
-                "host response acceptance returns scheduler to arbitration");
-        elapsed = 0;
-        while (scheduler_state !== SCH_TRAS_PRE_QUERY && elapsed < 5) begin
-            tick();
-            elapsed = elapsed + 1;
-        end
         require(scheduler_state === SCH_TRAS_PRE_QUERY && !cmd_valid,
                 "maintenance approval blocks a real warning-driven PRECHARGE query");
         @(negedge clk);
@@ -303,6 +292,16 @@ module tb_sdram_scheduler_arch_audit;
         tick();
         require(!dut.bank_active_vector[0] && accepted_commands == 3,
                 "one legal maintenance PRECHARGE updates Phase 4 exactly once");
+        require(host_response.response_valid &&
+                host_response.read_data === 64'hC001_CAFE_1357_9BDF,
+                "maintenance progress preserves a response held by the host");
+        @(negedge clk);
+        host_request.response_ready = 1'b1;
+        tick();
+        @(negedge clk);
+        host_request.response_ready = 1'b0;
+        require(!host_response.response_valid,
+                "host consumes the preserved response exactly once after maintenance");
 
         $display("PASS: Phase 6 scheduler architectural audit tests completed: %0d checks, 16 reset states, real tRAS warning age %0d, deadline stall covered",
                  check_count, TRAS_MAX_CYCLES_TB - 8);

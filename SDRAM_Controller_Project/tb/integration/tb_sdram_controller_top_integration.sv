@@ -27,6 +27,7 @@ module tb_sdram_controller_top_integration;
 
     logic dp_start_valid;
     logic dp_start_ready;
+    logic dp_busy;
     logic dp_is_write;
     logic [HOST_WRITE_DATA_WIDTH-1:0] dp_write_data;
     logic [HOST_WRITE_STROBE_WIDTH-1:0] dp_write_strobe;
@@ -50,6 +51,15 @@ module tb_sdram_controller_top_integration;
 
     always #5 clk = ~clk;
 
+    always @(posedge clk or negedge reset_n) begin
+        if (!reset_n)
+            dp_busy <= 1'b0;
+        else if (dp_done)
+            dp_busy <= 1'b0;
+        else if (dp_start_valid && dp_start_ready)
+            dp_busy <= 1'b1;
+    end
+
     sdram_controller_top dut (
         .clk(clk),
         .reset_n(reset_n),
@@ -69,6 +79,7 @@ module tb_sdram_controller_top_integration;
         .cmd_address(cmd_address),
         .dp_start_valid(dp_start_valid),
         .dp_start_ready(dp_start_ready),
+        .dp_busy(dp_busy),
         .dp_is_write(dp_is_write),
         .dp_write_data(dp_write_data),
         .dp_write_strobe(dp_write_strobe),
@@ -109,6 +120,15 @@ module tb_sdram_controller_top_integration;
         logic [SDRAM_ADDR_PIN_WIDTH-1:0] saved_address;
         integer stall_cycle;
         begin
+            if ((expected_command == COMMAND_READ) ||
+                (expected_command == COMMAND_WRITE)) begin
+                wait (dp_start_valid === 1'b1);
+                dp_start_ready = 1'b1;
+                @(posedge clk);
+                #1;
+                @(negedge clk);
+                dp_start_ready = 1'b0;
+            end
             wait (cmd_valid === 1'b1);
             check(cmd_command == expected_command, "unexpected command at top-level output");
             saved_bank = cmd_bank;
@@ -152,22 +172,17 @@ module tb_sdram_controller_top_integration;
 
     task automatic accept_datapath_start(input logic expected_write);
         begin
-            wait (dp_start_valid === 1'b1);
+            check(dp_busy && !dp_start_valid,
+                  "accepted column command consumes the pre-armed descriptor");
             check(dp_is_write == expected_write, "datapath operation direction mismatch");
             check(dp_bank == 2'b01, "datapath bank did not match accepted host request");
-            check(dp_column == 9'h003, "datapath column did not match accepted host request");
+            check(dp_column == 9'h000, "datapath column did not match accepted host request");
             if (expected_write) begin
                 check(dp_write_data == 64'hA55A_0123_4567_89AB,
                       "write data was not passed through the top");
                 check(dp_write_strobe == 8'hFF,
                       "write strobe was not passed through the top");
             end
-            @(negedge clk);
-            dp_start_ready = 1'b1;
-            @(posedge clk);
-            #1;
-            @(negedge clk);
-            dp_start_ready = 1'b0;
         end
     endtask
 
@@ -247,7 +262,7 @@ module tb_sdram_controller_top_integration;
         @(negedge clk);
         host_request.request_valid = 1'b1;
         host_request.read_not_write = 1'b1;
-        host_request.address = {2'b01, 13'h0012, 9'h003};
+        host_request.address = {2'b01, 13'h0012, 9'h000};
         repeat (3) begin
             @(posedge clk);
             #1;
@@ -270,7 +285,7 @@ module tb_sdram_controller_top_integration;
         // Hold an accepted operation across the real periodic interval. The
         // request can queue while DP_WAIT is active, but service waits for it.
         repeat (600) @(posedge clk);
-        issue_host(1'b1, {2'b01, 13'h0012, 9'h003});
+        issue_host(1'b1, {2'b01, 13'h0012, 9'h000});
         accept_stalled_command(COMMAND_READ);
         cmd_ready = 1'b1;
         accept_datapath_start(1'b0);
@@ -291,7 +306,7 @@ module tb_sdram_controller_top_integration;
         wait (refresh_service_done_count == 1);
         check(!refresh_request_overflow, "refresh request counter overflowed during first service");
 
-        issue_host(1'b0, {2'b01, 13'h0012, 9'h003});
+        issue_host(1'b0, {2'b01, 13'h0012, 9'h000});
         accept_stalled_command(COMMAND_ACTIVE);
         accept_stalled_command(COMMAND_WRITE);
         cmd_ready = 1'b1;
