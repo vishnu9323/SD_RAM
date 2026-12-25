@@ -1,0 +1,88 @@
+param(
+    [ValidateRange(1, 3600)]
+    [int]$TimeoutSeconds = 120
+)
+
+$ErrorActionPreference = "Stop"
+$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$projectRoot = (Resolve-Path (Join-Path $scriptDir "..\..")).Path
+$logDir = Join-Path $projectRoot "sim\logs"
+$buildDir = Join-Path $projectRoot "sim\icarus"
+$waveDir = Join-Path $projectRoot "sim\waveforms"
+New-Item -ItemType Directory -Force -Path $logDir, $buildDir, $waveDir | Out-Null
+
+$sources = @(
+    (Join-Path $projectRoot "rtl\common\sdram_pkg.sv"),
+    (Join-Path $projectRoot "rtl\datapath\sdram_datapath_descriptor.sv"),
+    (Join-Path $projectRoot "tb\datapath\tb_sdram_datapath_descriptor.sv")
+)
+$compileLog = Join-Path $logDir "phase7_1_1_descriptor_compile.log"
+$simulationLog = Join-Path $logDir "phase7_1_1_descriptor_simulation.log"
+$stderrLog = Join-Path $logDir "phase7_1_1_descriptor_simulation_stderr.log"
+$vvpOutput = Join-Path $buildDir "phase7_1_1_descriptor.vvp"
+
+foreach ($source in $sources) {
+    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+        throw "Required Phase 7.1.1 source is missing: $source"
+    }
+}
+
+$iverilog = Get-Command iverilog -ErrorAction SilentlyContinue
+$vvp = Get-Command vvp -ErrorAction SilentlyContinue
+if (-not $iverilog -or -not $vvp) {
+    throw "Icarus Verilog or VVP is unavailable."
+}
+
+foreach ($artifact in @($compileLog, $simulationLog, $stderrLog)) {
+    if (Test-Path -LiteralPath $artifact) {
+        Remove-Item -LiteralPath $artifact -Force
+    }
+}
+
+$compileArgs = @("-g2012", "-Wall", "-s", "tb_sdram_datapath_descriptor",
+                 "-o", $vvpOutput) + $sources
+$ErrorActionPreference = "Continue"
+& $iverilog.Source @compileArgs *> $compileLog
+$compileExit = $LASTEXITCODE
+$ErrorActionPreference = "Stop"
+if ($compileExit -ne 0) {
+    throw "Phase 7.1.1 compile failed with exit code $compileExit. See $compileLog"
+}
+
+$processInfo = New-Object System.Diagnostics.ProcessStartInfo
+$processInfo.FileName = $vvp.Source
+$processInfo.Arguments = '"' + $vvpOutput + '"'
+$processInfo.WorkingDirectory = $projectRoot
+$processInfo.UseShellExecute = $false
+$processInfo.CreateNoWindow = $true
+$processInfo.RedirectStandardOutput = $true
+$processInfo.RedirectStandardError = $true
+$simProcess = New-Object System.Diagnostics.Process
+$simProcess.StartInfo = $processInfo
+[void]$simProcess.Start()
+$stdoutTask = $simProcess.StandardOutput.ReadToEndAsync()
+$stderrTask = $simProcess.StandardError.ReadToEndAsync()
+if (-not $simProcess.WaitForExit($TimeoutSeconds * 1000)) {
+    $simProcess.Kill()
+    $simProcess.WaitForExit()
+    $stdoutTask.Result | Set-Content -LiteralPath $simulationLog -Encoding utf8
+    $stderrTask.Result | Set-Content -LiteralPath $stderrLog -Encoding utf8
+    throw "Phase 7.1.1 simulation exceeded $TimeoutSeconds seconds."
+}
+$simProcess.WaitForExit()
+$stdoutTask.Result | Set-Content -LiteralPath $simulationLog -Encoding utf8
+$stderrTask.Result | Set-Content -LiteralPath $stderrLog -Encoding utf8
+if ($simProcess.ExitCode -ne 0) {
+    throw "Phase 7.1.1 simulation failed with exit code $($simProcess.ExitCode). See $simulationLog"
+}
+$simulationText = Get-Content -LiteralPath $simulationLog -Raw
+if ($simulationText -match "(?im)^\s*(FAIL:|FATAL:)") {
+    throw "Phase 7.1.1 testbench reported a failure. See $simulationLog"
+}
+if ($simulationText -notmatch "PASS: Phase 7\.1\.[12] (datapath descriptor|descriptor cancellation) tests completed") {
+    throw "Phase 7.1.1/7.1.2 testbench did not report PASS. See $simulationLog"
+}
+
+Write-Output "PASS: Phase 7.1.1 datapath descriptor test completed."
+Write-Output "  Compile: $compileLog"
+Write-Output "  Simulation: $simulationLog"

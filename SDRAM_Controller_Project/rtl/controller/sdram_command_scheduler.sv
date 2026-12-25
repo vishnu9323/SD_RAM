@@ -122,6 +122,13 @@ module sdram_command_scheduler (
     logic [SDRAM_BANK_ADDR_WIDTH-1:0] tras_bank;
     logic [HOST_READ_DATA_WIDTH-1:0] response_data;
     logic response_error;
+    logic completion_seen;
+    logic column_fire_seen;
+    logic dp_duplicate_done;
+    logic dp_illegal_done;
+    logic dp_completion_valid;
+    logic dp_completion_illegal;
+    logic dp_completion_duplicate;
 
     logic decode_valid;
     logic [SDRAM_BANK_ADDR_WIDTH-1:0] decoded_bank;
@@ -333,6 +340,7 @@ module sdram_command_scheduler (
 
     sdram_datapath_command_guard descriptor_command_guard (
         .candidate_valid(column_command_candidate),
+        .command_ready(cmd_ready),
         .descriptor_valid(descriptor_active),
         .descriptor_write(descriptor_write),
         .descriptor_bank(descriptor_bank),
@@ -341,11 +349,21 @@ module sdram_command_scheduler (
         .command_bank(pending_bank),
         .command_address(pending_address),
         .command_match(dp_command_match),
-        .command_mismatch(dp_command_mismatch)
+        .command_mismatch(dp_command_mismatch),
+        .column_fire(dp_column_fire)
     );
-    assign dp_column_fire = command_fire &&
-        (pending_action == ACTION_HOST_COLUMN) && dp_command_match;
-    assign dp_protocol_error = dp_done && !transfer_active;
+    sdram_datapath_completion_guard completion_guard (
+        .dp_done(dp_done),
+        .transfer_active(transfer_active),
+        .column_fire_seen(column_fire_seen),
+        .completion_seen(completion_seen),
+        .completion_valid(dp_completion_valid),
+        .illegal_done(dp_completion_illegal),
+        .duplicate_done(dp_completion_duplicate)
+    );
+    assign dp_protocol_error = dp_completion_illegal ||
+                               dp_completion_duplicate ||
+                               dp_illegal_done || dp_duplicate_done;
     assign dp_cancel = descriptor_active && !transfer_active &&
         ((state == SCH_DP_START && maintenance_preempt) ||
          (state == SCH_COMMAND_PRESENT &&
@@ -396,12 +414,28 @@ module sdram_command_scheduler (
             tras_bank <= '0;
             response_data <= '0;
             response_error <= 1'b0;
+            completion_seen <= 1'b0;
+            column_fire_seen <= 1'b0;
+            dp_duplicate_done <= 1'b0;
+            dp_illegal_done <= 1'b0;
         end else begin
             refresh_service_done_reg <= 1'b0;
+            dp_duplicate_done <= 1'b0;
+            dp_illegal_done <= 1'b0;
+
+            if (dp_done && completion_seen)
+                dp_duplicate_done <= 1'b1;
+            if (dp_done && !transfer_active && !completion_seen)
+                dp_illegal_done <= 1'b1;
+            if (dp_column_fire)
+                column_fire_seen <= 1'b1;
+            if (dp_cancel)
+                column_fire_seen <= 1'b0;
 
             if (response_valid_reg && host_request.response_ready) begin
                 response_valid_reg <= 1'b0;
                 stored_host <= '0;
+                completion_seen <= 1'b0;
             end
 
             if (refresh_request_accept)
@@ -496,6 +530,7 @@ module sdram_command_scheduler (
                                 begin
                                     descriptor_active <= 1'b0;
                                     transfer_active <= 1'b1;
+                                    completion_seen <= 1'b0;
                                     state <= SCH_DP_WAIT;
                                 end
 
@@ -607,11 +642,12 @@ module sdram_command_scheduler (
                         response_error <= 1'b1;
                         response_valid_reg <= 1'b1;
                         state <= SCH_ARBITRATE;
-                    end else if (dp_done && transfer_active) begin
+                    end else if (dp_completion_valid) begin
                         response_data <= dp_read_data;
                         response_error <= dp_error;
                         host_active <= 1'b0;
                         transfer_active <= 1'b0;
+                        completion_seen <= 1'b1;
                         response_valid_reg <= 1'b1;
                         state <= SCH_ARBITRATE;
                     end
@@ -715,11 +751,30 @@ module sdram_command_scheduler (
 
 endmodule
 
+// Phase 7.1.4 completion guard. This module has no physical datapath
+// behavior; it proves that a completion is legal and exactly once.
+module sdram_datapath_completion_guard (
+    input  logic dp_done,
+    input  logic transfer_active,
+    input  logic column_fire_seen,
+    input  logic completion_seen,
+    output logic completion_valid,
+    output logic illegal_done,
+    output logic duplicate_done
+);
+    assign illegal_done = dp_done && !completion_seen &&
+                          (!transfer_active || !column_fire_seen);
+    assign duplicate_done = dp_done && completion_seen;
+    assign completion_valid = dp_done && transfer_active &&
+                             column_fire_seen && !completion_seen;
+endmodule
+
 // Combinational guard shared by the scheduler's physical command gate and the
 // Phase 7.1 unit regression. It deliberately does not update timing or bank
 // state; only the accepted-command handshake does that in Phase 5.
 module sdram_datapath_command_guard (
     input  logic                             candidate_valid,
+    input  logic                             command_ready,
     input  logic                             descriptor_valid,
     input  logic                             descriptor_write,
     input  logic [SDRAM_BANK_ADDR_WIDTH-1:0] descriptor_bank,
@@ -728,7 +783,8 @@ module sdram_datapath_command_guard (
     input  logic [SDRAM_BANK_ADDR_WIDTH-1:0] command_bank,
     input  logic [SDRAM_ADDR_PIN_WIDTH-1:0]  command_address,
     output logic                             command_match,
-    output logic                             command_mismatch
+    output logic                             command_mismatch,
+    output logic                             column_fire
 );
 
     import sdram_pkg::*;
@@ -746,5 +802,6 @@ module sdram_datapath_command_guard (
         (descriptor_column == command_address[SDRAM_COLUMN_ADDR_WIDTH-1:0]) &&
         (command_address[SDRAM_ADDR_PIN_WIDTH-1:SDRAM_COLUMN_ADDR_WIDTH] == '0);
     assign command_mismatch = candidate_valid && !command_match;
+    assign column_fire = candidate_valid && command_ready && command_match;
 
 endmodule

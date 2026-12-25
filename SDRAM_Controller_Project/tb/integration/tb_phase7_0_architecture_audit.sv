@@ -70,15 +70,6 @@ module tb_phase7_0_architecture_audit;
 
     always #5 clk = ~clk;
 
-    always @(posedge clk or negedge reset_n) begin
-        if (!reset_n)
-            dp_busy <= 1'b0;
-        else if (dp_done)
-            dp_busy <= 1'b0;
-        else if (dp_start_valid && dp_start_ready)
-            dp_busy <= 1'b1;
-    end
-
     sdram_controller_top #(
         .INIT_POWERUP_DELAY_CYCLES(8)
     ) dut (

@@ -51,15 +51,6 @@ module tb_sdram_controller_top_integration;
 
     always #5 clk = ~clk;
 
-    always @(posedge clk or negedge reset_n) begin
-        if (!reset_n)
-            dp_busy <= 1'b0;
-        else if (dp_done)
-            dp_busy <= 1'b0;
-        else if (dp_start_valid && dp_start_ready)
-            dp_busy <= 1'b1;
-    end
-
     sdram_controller_top dut (
         .clk(clk),
         .reset_n(reset_n),

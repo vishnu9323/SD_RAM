@@ -10,13 +10,13 @@ Phase 7.0 changed no RTL and granted no electrical, timing, or functional sign-o
 | R7-04 | tRAS(max) margin | **Open** | 120 us is 12,000 cycles at 100 MHz; age 11,992 leaves 8 cycles. No verified finite operation/maintenance bound exists. |
 | R7-05 | Host alignment and BL4 wrap | **Resolved at specification level** | Table 18 p.49 and text p.48 define BL4 wrap within an aligned four-column block. Final contract accepts only column[1:0]=0; other accepted requests return error without SDRAM command. RTL test remains open. |
 | R7-06 | Strobe polarity and DQM lane mapping | **Resolved at specification level** | Host strobe is declared active-high byte-enable; Table 4 p.16 maps LDQM to DQ[7:0] and UDQM to DQ[15:8], with DQM high masking writes. Final truth mapping is in the interface contract. RTL tests remain open. |
-| R7-07 | Host response stalls scheduler maintenance | **Resolved as architecture decision** | Final contract requires one-entry response storage decoupled from command arbitration. The current RTL still waits in response state; implementation/integration test remain open. |
+| R7-07 | Host response stalls scheduler maintenance | **Implemented at logical interface level** | A one-entry response register is integrated and the 7.1.5 test checks stable response backpressure. Maintenance/refresh independence still needs dedicated interleaving verification. |
 | R7-08 | Reset during a burst | **Accepted limitation (approval pending)** | Supported reset is quiescent-only. Mid-burst reset releases DQ and discards local transaction state; memory contents/operation outcome are unknown and replay may duplicate a write. System reinitialization/recovery is required; no exactly-once-across-reset claim. |
 | R7-09 | DQ tri-state and DQM physical integration | **Open** | Current top has external DQM input and undriven DQ; no FPGA pad primitive or board timing constraints were found. |
 | R7-10 | Timing candidates and operating conditions | **Open** | Timing package values remain `TIMING_PENDING`. This audit did not change or approve timing constants; automotive refresh condition and other table/footnote reconciliations remain. |
 | R7-11 | GTKWave visual review | **Open** | VCD exists and test passed, but GTKWave did not expose a target window. The waveform has not been visually inspected. |
 | R7-12 | Bounded operation latency | **Open** | Contract now lists the finite environmental assumptions required, but no datapath exists and no maximum `L_desc` or host `L_rsp` is implemented/tested. |
-| R7-13 | Maintenance while a descriptor is armed | **Resolved at specification level** | Contract defines `dp_cancel` before column-command acceptance; scheduler retains and reoffers the host request. No RTL or interleaving test exists yet, so implementation closure remains open. |
+| R7-13 | Maintenance while a descriptor is armed | **Implemented at logical interface level** | `dp_cancel` clears an armed pre-command descriptor and the scheduler retains/reoffers the host request. Refresh/reoffer interleaving needs a dedicated final scheduler test. |
 
 ## Release gates
 

@@ -22,6 +22,7 @@ $sources = @(
     (Join-Path $projectRoot "rtl\controller\sdram_periodic_refresh_controller.sv"),
     (Join-Path $projectRoot "rtl\controller\sdram_command_approval_policy.sv"),
     (Join-Path $projectRoot "rtl\controller\sdram_command_output_stage.sv"),
+    (Join-Path $projectRoot "rtl\datapath\sdram_datapath_descriptor.sv"),
     (Join-Path $projectRoot "rtl\controller\sdram_controller_top.sv"),
     (Join-Path $projectRoot "tb\integration\tb_phase7_0_architecture_audit.sv")
 )

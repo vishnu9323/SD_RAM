@@ -75,15 +75,6 @@ module tb_phase6_6_integration;
 
     always #5 clk = ~clk;
 
-    always @(posedge clk or negedge reset_n) begin
-        if (!reset_n)
-            dp_busy <= 1'b0;
-        else if (dp_done)
-            dp_busy <= 1'b0;
-        else if (dp_start_valid && dp_start_ready)
-            dp_busy <= 1'b1;
-    end
-
     sdram_controller_top #(
         .INIT_POWERUP_DELAY_CYCLES(8)
     ) dut (
@@ -116,7 +107,6 @@ module tb_phase6_6_integration;
         .sdram_dq(sdram_dq),
         .dp_start_valid(dp_start_valid),
         .dp_start_ready(dp_start_ready),
-        .dp_desc_ready(dp_start_ready),
         .dp_busy(dp_busy),
         .dp_is_write(dp_is_write),
         .dp_write_data(dp_write_data),
