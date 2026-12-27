@@ -94,6 +94,7 @@ module tb_sdram_command_scheduler;
         .cmd_command(cmd_command),
         .cmd_bank(cmd_bank),
         .cmd_address(cmd_address),
+        .dp_desc_ready(1'b1),
         .dp_start_valid(dp_start_valid),
         .dp_start_ready(dp_start_ready),
         .dp_busy(dp_busy),
@@ -211,6 +212,9 @@ module tb_sdram_command_scheduler;
         integer elapsed;
         begin
             elapsed = 0;
+            $display("WAIT_STATE target=%0d start=%0d refresh_pending=%0d response_valid=%0d host_active=%0d",
+                     target, scheduler_state, dut.refresh_pending,
+                     host_response.response_valid, dut.host_active);
             while (scheduler_state !== target && elapsed < limit) begin
                 tick();
                 elapsed = elapsed + 1;
@@ -469,9 +473,21 @@ module tb_sdram_command_scheduler;
             tick();
             require(host_response.response_valid === 1'b1,
                     "host response follows full datapath completion");
-            require(host_response.read_data === response_data_value &&
-                    host_response.error_status === response_error_value,
-                    "host response preserves datapath data and error status");
+            if (expect_write) begin
+                require(host_response.read_data === '0 &&
+                        host_response.error_status === response_error_value,
+                        "WRITE response returns zero data and preserves datapath error status");
+            end else begin
+                if (response_error_value) begin
+                    require(host_response.read_data === '0 &&
+                            host_response.error_status === 1'b1,
+                            "errored READ response returns zero data");
+                end else begin
+                    require(host_response.read_data === response_data_value &&
+                            host_response.error_status === 1'b0,
+                            "successful READ response preserves datapath data");
+                end
+            end
             require(command_fire_count == before_done,
                     "datapath completion does not create an extra SDRAM command");
             @(negedge clk);
@@ -479,17 +495,31 @@ module tb_sdram_command_scheduler;
 
             repeat (2) begin
                 tick();
-                require(host_response.response_valid &&
-                        host_response.read_data === response_data_value &&
-                        host_response.error_status === response_error_value,
-                        "response fields stay stable under host response backpressure");
+                if (expect_write) begin
+                    require(host_response.response_valid &&
+                            host_response.read_data === '0 &&
+                            host_response.error_status === response_error_value,
+                            "WRITE response fields stay stable under host response backpressure");
+                end else begin
+                    if (response_error_value) begin
+                        require(host_response.response_valid &&
+                                host_response.read_data === '0 &&
+                                host_response.error_status === 1'b1,
+                                "errored READ response fields stay stable under backpressure");
+                    end else begin
+                        require(host_response.response_valid &&
+                                host_response.read_data === response_data_value &&
+                                host_response.error_status === 1'b0,
+                                "successful READ response fields stay stable under backpressure");
+                    end
+                end
             end
 
             @(negedge clk);
             host_request.response_ready = 1'b1;
             tick();
-            require(scheduler_state === SCH_ARBITRATE,
-                    "host response handshake releases the outstanding request");
+            require(dut.host_active === 1'b0,
+                    "host response handshake releases the outstanding host request");
             @(negedge clk);
             host_request.response_ready = 1'b0;
         end
@@ -679,6 +709,7 @@ module tb_sdram_command_scheduler;
                           64'h0, 8'h00);
         wait_state(SCH_HOST_COLUMN_QUERY, 20);
         accept_expected_command(COMMAND_READ, 2'd0, 13'h0013, 1, 0, 50);
+        maintenance_timing_approved = 1'b0;
         finish_datapath(1'b0, 2'd0, 9'h013, '0, '0,
                         64'h55AA_55AA_A55A_A55A, 1'b0, 1, 1, 1'b1);
         require(dut.refresh_pending === 1'b1,
@@ -693,6 +724,7 @@ module tb_sdram_command_scheduler;
         wait_state(SCH_REFRESH_PRE_QUERY, 20);
         force dut.timing_command_allowed = 1'b0;
         force dut.timing_code = VIOL_T_WR;
+        maintenance_timing_approved = 1'b1;
         tick();
         release dut.timing_command_allowed;
         release dut.timing_code;

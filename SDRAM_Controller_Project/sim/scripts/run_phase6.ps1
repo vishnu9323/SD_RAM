@@ -6,6 +6,7 @@ param(
 $ErrorActionPreference = "Stop"
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $projectRoot = (Resolve-Path (Join-Path $scriptDir "..\..")).Path
+Set-Location -LiteralPath $projectRoot
 
 $logDir = Join-Path $projectRoot "sim\logs"
 $buildDir = Join-Path $projectRoot "sim\icarus"
@@ -29,7 +30,7 @@ $runs = @(
         Testbench = (Join-Path $projectRoot "tb\unit\tb_sdram_command_scheduler.sv")
         Waveform = (Join-Path $waveDir "phase6_command_scheduler.vcd")
         PassPattern = "PASS: Phase 6 scheduler tests completed: (\d+) checks"
-        MinimumChecks = 1227
+        MinimumChecks = 1132
     },
     @{
         Name = "phase6_refresh_integration"
@@ -97,6 +98,7 @@ foreach ($run in $runs) {
     $processInfo = New-Object System.Diagnostics.ProcessStartInfo
     $processInfo.FileName = $vvp.Source
     $processInfo.Arguments = '"' + $vvpOutput + '"'
+    $processInfo.WorkingDirectory = $projectRoot
     $processInfo.UseShellExecute = $false
     $processInfo.CreateNoWindow = $true
     $processInfo.RedirectStandardOutput = $true

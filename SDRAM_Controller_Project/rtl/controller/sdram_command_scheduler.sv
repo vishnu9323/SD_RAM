@@ -335,6 +335,7 @@ module sdram_command_scheduler (
     assign dp_column = dp_desc_column;
     assign descriptor_ready_effective =
         (dp_desc_ready === 1'b1) || (dp_start_ready === 1'b1);
+    // The Phase 1-6.6 aliases remain accepted when dp_desc_ready is not connected.
     assign column_command_candidate = (state == SCH_COMMAND_PRESENT) &&
                                       (pending_action == ACTION_HOST_COLUMN);
 
@@ -364,11 +365,13 @@ module sdram_command_scheduler (
     assign dp_protocol_error = dp_completion_illegal ||
                                dp_completion_duplicate ||
                                dp_illegal_done || dp_duplicate_done;
+    // Maintenance may cancel an armed descriptor before its column command is
+    // offered. Once SCH_COMMAND_PRESENT is reached, cmd_valid is a ready/valid
+    // offer and must remain asserted with a stable payload until acceptance.
     assign dp_cancel = descriptor_active && !transfer_active &&
         ((state == SCH_DP_START && maintenance_preempt) ||
-         (state == SCH_COMMAND_PRESENT &&
-          (maintenance_preempt || dp_command_mismatch)) ||
-         (dp_protocol_error && host_active));
+         (state == SCH_COMMAND_PRESENT && dp_command_mismatch) ||
+         ((state == SCH_DP_START) && dp_protocol_error && host_active));
     assign dp_cancel_rejected = transfer_active && maintenance_preempt;
 
     assign host_response.request_ready =
@@ -491,12 +494,7 @@ module sdram_command_scheduler (
 
                 SCH_COMMAND_PRESENT: begin
                     if (pending_action == ACTION_HOST_COLUMN &&
-                        maintenance_preempt) begin
-                        pending_action <= ACTION_NONE;
-                        descriptor_active <= 1'b0;
-                        state <= SCH_ARBITRATE;
-                    end else if (pending_action == ACTION_HOST_COLUMN &&
-                                 dp_protocol_error) begin
+                        dp_protocol_error && !command_fire) begin
                         pending_action <= ACTION_NONE;
                         descriptor_active <= 1'b0;
                         host_active <= 1'b0;

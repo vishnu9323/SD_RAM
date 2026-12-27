@@ -111,6 +111,11 @@ module tb_sdram_controller_top_integration;
         logic [SDRAM_ADDR_PIN_WIDTH-1:0] saved_address;
         integer stall_cycle;
         begin
+            // Close the downstream handshake before waiting for cmd_valid.
+            // The scheduler can present a command immediately after a rising
+            // edge; waiting first can race the next accepting edge in Icarus.
+            @(negedge clk);
+            cmd_ready = 1'b0;
             if ((expected_command == COMMAND_READ) ||
                 (expected_command == COMMAND_WRITE)) begin
                 wait (dp_start_valid === 1'b1);
@@ -124,8 +129,6 @@ module tb_sdram_controller_top_integration;
             check(cmd_command == expected_command, "unexpected command at top-level output");
             saved_bank = cmd_bank;
             saved_address = cmd_address;
-            @(negedge clk);
-            cmd_ready = 1'b0;
             for (stall_cycle = 0; stall_cycle < 2; stall_cycle = stall_cycle + 1) begin
                 @(posedge clk);
                 #1;

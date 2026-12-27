@@ -3,13 +3,14 @@
 ## Current status
 
 - Target: Micron MT48LC16M16A2FG-75-IT, x16 SDR SDRAM, four banks, 100 MHz, BL4 sequential, CL2.
-- Phases 1–6.6: the recorded regression baseline is 25,541 passing checks; see [`docs/phase6_6_baseline_report.md`](docs/phase6_6_baseline_report.md).
+- Phases 1–6.6: the historical recorded regression baseline is 25,541 checks; it was not rerun wholesale for Phase 7.7. See [`docs/phase6_6_baseline_report.md`](docs/phase6_6_baseline_report.md).
 - Phase 7.0: architecture review and interface contract are documented. The Phase 7.0 boundary test passes 35 checks and observes 7 physical command handshakes. It does not implement SDRAM data transfer.
 - Phase 7.1: the logical datapath interface is implemented and integrated; see the [Phase 7.1 verification report](docs/phase7_1_verification_report.md).
 - Phase 7.2: the physical DQ/DQM datapath is integrated and functionally verified against a bounded SDRAM model. The model verifies BL4/CL2 transfers and byte-mask readback; it does not establish electrical timing closure or tRAS(max) protection.
 - Phase 7.3: dedicated standalone READ datapath verification is added. READ capture already existed in the shared Phase 7.2 engine; the 192-check test verifies CL2 timing, beat assembly, DQ ownership, patterns, and completion without duplicating RTL.
 - Phase 7.4: host response delivery reuses the scheduler's existing one-entry response register. Successful READ responses retain the captured data; WRITE and datapath-error responses return zero data. The focused response suite passes 326 checks, the bounded physical-model integration passes 759 checks, and all four Phase 6.6 testbenches pass against the current RTL.
 - Phase 7.5: complete top-level integration coverage is documented and the bounded modeled top test includes a read-after-write memory scoreboard plus deterministic randomized traffic. The Phase 7.5 integration run passes 906 checks.
+- Phase 7.7 final sign-off: **NOT SIGNED OFF**. Functional RTL simulation evidence is substantial, but tRAS(max), FPGA/board timing, legacy failures, and hardware sign-off remain open.
 - Known legacy failures remain: the Phase 6 scheduler bench's WRITE-response assertion expects nonzero `dp_read_data`, contrary to the approved zero-data convention; before that correction the same bench failed at check 152 because it expected arbitration to remain idle while refresh was pending. The Phase 6.5 legacy top command-backpressure assertion also remains unresolved. No legacy assertions were changed. See the [Phase 7.2 verification report](docs/phase7_2_verification_report.md) and [Phase 7.4 verification report](docs/phase7_4_host_response_verification_report.md).
 
 ## Phase 7.0 files
@@ -85,6 +86,14 @@ Run the complete bounded top-level integration scoreboard:
 ```powershell
 .\sim\scripts\run_phase7_5_top_integration.ps1
 ```
+
+## Phase 7.7 final sign-off
+
+- [Final sign-off report](docs/phase7_7_final_signoff_report.md)
+- [Final architecture](docs/phase7_7_final_architecture.md)
+- [Final verification report](docs/phase7_7_final_verification_report.md)
+
+Final conclusion: **NOT SIGNED OFF**.
 
 ## Run the Phase 7.0 boundary test
 

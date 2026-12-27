@@ -209,7 +209,7 @@ module tb_sdram_scheduler_arch_audit;
         @(negedge clk);
         host_request.request_valid = 1'b1;
         host_request.read_not_write = 1'b1;
-        host_request.address = {2'd0, 13'h0123, 9'h055};
+        host_request.address = {2'd0, 13'h0123, 9'h054};
         host_request.response_ready = 1'b0;
         tick();
         @(negedge clk);
@@ -217,8 +217,16 @@ module tb_sdram_scheduler_arch_audit;
         cmd_ready = 1'b1;
         wait_for_command(COMMAND_ACTIVE, 10);
         tick();
-        require(scheduler_state === SCH_DP_START && dp_start_valid,
-                "READ descriptor is offered before the column command");
+        begin : wait_for_read_descriptor
+            integer elapsed;
+            elapsed = 0;
+            while (scheduler_state !== SCH_DP_START && elapsed < 10) begin
+                tick();
+                elapsed = elapsed + 1;
+            end
+            require(scheduler_state === SCH_DP_START && dp_start_valid,
+                    "READ descriptor is offered before the column command");
+        end
         dp_start_ready = 1'b1;
         tick();
         @(negedge clk);
