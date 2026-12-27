@@ -3,8 +3,8 @@
 import sdram_pkg::*;
 import sdram_timing_pkg::*;
 
-// Phase 6.6 integration wrapper. Approval class grants are generated from
-// reset/init/scheduler state. Phase 5 remains the timing-legality authority.
+// Integrated SDR SDRAM controller. Approval class grants are generated from
+// reset/init/scheduler state; Phase 5 remains the timing-legality authority.
 module sdram_controller_top #(
     parameter int unsigned INIT_POWERUP_DELAY_CYCLES =
         sdram_timing_pkg::POWERUP_DELAY_CYCLES
@@ -38,7 +38,7 @@ module sdram_controller_top #(
     output logic                               sdram_we_n,
     output logic [SDRAM_BANK_ADDR_WIDTH-1:0]   sdram_ba,
     output logic [SDRAM_ADDR_PIN_WIDTH-1:0]    sdram_a,
-    input  logic [1:0]                         datapath_dqm,
+    output logic [1:0]                        datapath_dqm,
     output logic [1:0]                         sdram_dqm,
     inout  wire [SDRAM_DATA_WIDTH-1:0]         sdram_dq,
 
@@ -64,10 +64,10 @@ module sdram_controller_top #(
     output logic [HOST_WRITE_STROBE_WIDTH-1:0] dp_write_strobe,
     output logic [SDRAM_BANK_ADDR_WIDTH-1:0]   dp_bank,
     output logic [SDRAM_COLUMN_ADDR_WIDTH-1:0] dp_column,
-    input  logic                               dp_done,
-    input  logic [HOST_READ_DATA_WIDTH-1:0]    dp_read_data,
-    input  logic                               dp_error,
-    input  logic                               dp_write_burst_complete,
+    output logic                               dp_done,
+    output logic [HOST_READ_DATA_WIDTH-1:0]    dp_read_data,
+    output logic                               dp_error,
+    output logic                               dp_write_burst_complete,
 
     output logic [31:0]                        refresh_pending_request_count,
     output logic                               refresh_request_overflow,
@@ -100,6 +100,41 @@ module sdram_controller_top #(
     logic descriptor_cancel_accepted;
     logic descriptor_cancel_rejected;
     logic scheduler_cancel_rejected;
+    logic [SDRAM_BANK_ADDR_WIDTH-1:0] dp_write_burst_bank;
+    logic datapath_write_command_valid;
+
+    wire [SDRAM_DATA_WIDTH-1:0] dp_dq_out;
+    wire [SDRAM_DATA_WIDTH-1:0] dp_dq_in;
+    wire dp_dq_oe;
+
+    assign sdram_dq = (reset_n && dp_dq_oe)
+        ? dp_dq_out
+        : {SDRAM_DATA_WIDTH{1'bz}};
+    assign dp_dq_in = sdram_dq;
+    assign dp_error = 1'b0;
+    assign datapath_write_command_valid =
+        cmd_valid && !dp_cancel && dp_command_match &&
+        (cmd_command == COMMAND_WRITE);
+
+    sdram_datapath datapath_engine (
+        .clk(clk),
+        .reset_n(reset_n),
+        .descriptor_busy(dp_busy),
+        .descriptor_write(descriptor_stored_write),
+        .descriptor_bank(descriptor_stored_bank),
+        .descriptor_write_data(descriptor_stored_write_data),
+        .descriptor_write_strobe(descriptor_stored_write_strobe),
+        .dp_dq_in(dp_dq_in),
+        .write_command_valid(datapath_write_command_valid),
+        .dp_column_fire(dp_column_fire),
+        .dp_dq_out(dp_dq_out),
+        .dp_dq_oe(dp_dq_oe),
+        .dp_dqm(datapath_dqm),
+        .dp_write_burst_complete(dp_write_burst_complete),
+        .dp_write_burst_bank(dp_write_burst_bank),
+        .dp_read_data(dp_read_data),
+        .dp_done(dp_done)
+    );
 
     sdram_datapath_descriptor datapath_descriptor (
         .clk(clk),

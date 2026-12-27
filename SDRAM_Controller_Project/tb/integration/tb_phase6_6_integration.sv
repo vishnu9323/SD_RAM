@@ -33,6 +33,8 @@ module tb_phase6_6_integration;
     logic [1:0] datapath_dqm;
     logic [1:0] sdram_dqm;
     tri [SDRAM_DATA_WIDTH-1:0] sdram_dq;
+    logic sdram_model_drive = 1'b0;
+    logic [SDRAM_DATA_WIDTH-1:0] sdram_model_dq = '0;
 
     logic dp_start_valid;
     logic dp_start_ready;
@@ -74,6 +76,9 @@ module tb_phase6_6_integration;
     localparam logic [3:0] SCH_TRAS_PRE_QUERY     = 4'd14;
 
     always #5 clk = ~clk;
+    assign sdram_dq = sdram_model_drive
+        ? sdram_model_dq
+        : {SDRAM_DATA_WIDTH{1'bz}};
 
     sdram_controller_top #(
         .INIT_POWERUP_DELAY_CYCLES(8)
@@ -253,7 +258,6 @@ module tb_phase6_6_integration;
             host_request.address = address;
             host_request.write_data = 64'hA55A_0123_4567_89AB;
             host_request.write_strobe = 8'hFF;
-            host_request.response_ready = 1'b1;
             wait (host_response.request_ready === 1'b1);
             check(host_timing_approved, "host class grant must be high on accepted request");
             @(posedge clk);
@@ -279,42 +283,57 @@ module tb_phase6_6_integration;
         end
     endtask
 
-    task automatic finish_read(input integer delay_cycles,
-                               input logic [HOST_READ_DATA_WIDTH-1:0] value);
-        integer delay_index;
+    task automatic finish_read(
+        input logic [HOST_READ_DATA_WIDTH-1:0] value
+    );
+        integer beat;
         begin
-            for (delay_index = 0; delay_index < delay_cycles; delay_index = delay_index + 1)
+            sdram_model_drive = 1'b1;
+            sdram_model_dq = value[0 +: SDRAM_DATA_WIDTH];
+            repeat (2) @(posedge clk);
+            for (beat = 1; beat < SDRAM_BURST_LENGTH; beat = beat + 1) begin
+                @(negedge clk);
+                sdram_model_dq =
+                    value[beat*SDRAM_DATA_WIDTH +: SDRAM_DATA_WIDTH];
                 @(posedge clk);
-            @(negedge clk);
-            dp_read_data = value;
-            dp_error = 1'b0;
-            dp_done = 1'b1;
+            end
+            #1;
+            check(dp_done && dp_read_data == value,
+                  "READ capture assembles all four physical beats");
+            sdram_model_drive = 1'b0;
             @(posedge clk);
             #1;
-            check(host_response.response_valid, "dp_done must produce a host response");
-            check(host_response.read_data == value, "READ data must pass through completion");
-            @(negedge clk);
-            dp_done = 1'b0;
-            wait (host_response.response_valid === 1'b0);
+            check(host_response.response_valid,
+                  "physical READ completion must produce a host response");
+            check(host_response.read_data == value,
+                  "captured READ data must reach the host response");
+            if (host_request.response_ready)
+                wait (host_response.response_valid === 1'b0);
         end
     endtask
 
     task automatic finish_write;
         begin
-            repeat (2) @(posedge clk);
-            @(negedge clk);
-            dp_write_burst_complete = 1'b1;
-            @(posedge clk);
-            @(negedge clk);
-            dp_write_burst_complete = 1'b0;
-            repeat (2) @(posedge clk);
-            @(negedge clk);
-            dp_done = 1'b1;
+            check(sdram_dq === 16'h4567,
+                  "WRITE beat 0 is sampled on the accepted command edge");
             @(posedge clk);
             #1;
-            check(host_response.response_valid, "WRITE completion must produce a host response");
-            @(negedge clk);
-            dp_done = 1'b0;
+            check(sdram_dq === 16'h0123,
+                  "WRITE serializer advances to beat 2 after beat 1");
+            @(posedge clk);
+            #1;
+            check(sdram_dq === 16'hA55A && dp_write_burst_complete &&
+                  dp_bank == 2'b01 &&
+                  dut.dp_write_burst_bank == dp_bank,
+                  "WRITE beat 3 generates a bank-matched Phase 5 event");
+            @(posedge clk);
+            #1;
+            check(dp_done && !dp_write_burst_complete,
+                  "WRITE completion follows its single final-beat event");
+            @(posedge clk);
+            #1;
+            check(host_response.response_valid && !host_response.error_status,
+                  "physical WRITE completion must produce a successful response");
             wait (host_response.response_valid === 1'b0);
         end
     endtask
@@ -322,12 +341,7 @@ module tb_phase6_6_integration;
     initial begin
         host_request = '0;
         host_request.response_ready = 1'b1;
-        datapath_dqm = 2'b10;
         dp_start_ready = 1'b0;
-        dp_done = 1'b0;
-        dp_read_data = '0;
-        dp_error = 1'b0;
-        dp_write_burst_complete = 1'b0;
         previous_host_approval = 1'b0;
         previous_refresh_approval = 1'b0;
         previous_maintenance_approval = 1'b0;
@@ -367,7 +381,8 @@ module tb_phase6_6_integration;
         check(host_timing_approved && !refresh_timing_approved &&
               !maintenance_timing_approved,
               "ARBITRATE must grant only host class after initialization");
-        check(sdram_dqm == datapath_dqm, "active DQM control must pass through top-level stage");
+        check(sdram_dqm == 2'b00,
+              "idle active DQM control leaves both SDRAM lanes unmasked");
         check(accepted_auto_refresh_count == 2,
               "initialization refresh commands must reach the physical pins");
 
@@ -375,21 +390,25 @@ module tb_phase6_6_integration;
         accept_command(COMMAND_ACTIVE);
         accept_command(COMMAND_READ);
         accept_dp_start(1'b0);
-        finish_read(3, 64'h1122_3344_5566_7788);
+        finish_read(64'h1122_3344_5566_7788);
 
-        // Cross the real refresh interval with a host datapath transaction in
-        // progress. Refresh is accepted and remains pending, then wins arbiter
-        // priority after the datapath completion and host response handshake.
+        // Cross the real refresh interval while a host response is stalled.
         repeat (600) @(posedge clk);
+        @(negedge clk);
+        host_request.response_ready = 1'b0;
         send_host(1'b1, {2'b01, 13'h0012, 9'h000});
         accept_command(COMMAND_READ);
         accept_dp_start(1'b0);
-        repeat (250) @(posedge clk);
-        check(accepted_auto_refresh_count == 2,
-              "refresh must not interrupt an outstanding datapath operation");
+        finish_read(64'h8877_6655_4433_2211);
         check(!host_response.request_ready,
-              "new host request must not be accepted while datapath operation is active");
-        finish_read(0, 64'h8877_6655_4433_2211);
+              "new host request is blocked while the completed response is stalled");
+        repeat (250) begin
+            @(posedge clk);
+            #1;
+            check(host_response.response_valid &&
+                  host_response.read_data == 64'h8877_6655_4433_2211,
+                  "host response remains stable while refresh is serviced");
+        end
 
         wait (scheduler_state == SCH_REFRESH_PRE_QUERY ||
               scheduler_state == SCH_REFRESH_BANK_SCAN);
@@ -405,6 +424,12 @@ module tb_phase6_6_integration;
         wait (accepted_auto_refresh_count == 3);
         wait (refresh_service_done_count == 1);
         check(!refresh_request_overflow, "refresh overflow must remain clear in bounded scenario");
+        @(negedge clk);
+        host_request.response_ready = 1'b1;
+        @(posedge clk);
+        #1;
+        check(!host_response.response_valid,
+              "stalled response is consumed after maintenance completes");
 
         send_host(1'b0, {2'b01, 13'h0012, 9'h000});
         accept_command(COMMAND_ACTIVE);

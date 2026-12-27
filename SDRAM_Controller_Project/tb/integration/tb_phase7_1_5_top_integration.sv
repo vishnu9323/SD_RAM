@@ -28,9 +28,11 @@ module tb_phase7_1_5_top_integration;
     logic sdram_we_n;
     logic [SDRAM_BANK_ADDR_WIDTH-1:0] sdram_ba;
     logic [SDRAM_ADDR_PIN_WIDTH-1:0] sdram_a;
-    logic [1:0] datapath_dqm = 2'b00;
+    logic [1:0] datapath_dqm;
     logic [1:0] sdram_dqm;
-    wire [15:0] sdram_dq;
+    tri [15:0] sdram_dq;
+    logic sdram_model_drive = 1'b0;
+    logic [15:0] sdram_model_dq = '0;
     logic dp_desc_valid;
     logic dp_desc_ready;
     logic dp_desc_write;
@@ -52,10 +54,10 @@ module tb_phase7_1_5_top_integration;
     logic [7:0] dp_write_strobe;
     logic [1:0] dp_bank;
     logic [8:0] dp_column;
-    logic dp_done = 1'b0;
-    logic [63:0] dp_read_data = '0;
-    logic dp_error = 1'b0;
-    logic dp_write_burst_complete = 1'b0;
+    logic dp_done;
+    logic [63:0] dp_read_data;
+    logic dp_error;
+    logic dp_write_burst_complete;
     logic [31:0] refresh_pending_request_count;
     logic refresh_request_overflow;
     logic [3:0] scheduler_state;
@@ -70,6 +72,9 @@ module tb_phase7_1_5_top_integration;
     localparam logic [63:0] WRITE_DATA = 64'hA55A_0123_4567_89AB;
 
     always #5 clk = ~clk;
+    assign sdram_dq = sdram_model_drive
+        ? sdram_model_dq
+        : {SDRAM_DATA_WIDTH{1'bz}};
 
     sdram_controller_top dut (
         .clk(clk), .reset_n(reset_n), .init_start(init_start),
@@ -106,8 +111,6 @@ module tb_phase7_1_5_top_integration;
         .scheduler_state(scheduler_state), .timing_violation(timing_violation),
         .violation_code(violation_code), .violation_bank(violation_bank)
     );
-
-    assign sdram_dq = 'z;
 
     always @(posedge clk) begin
         if (reset_n && dp_column_fire)
@@ -197,19 +200,44 @@ module tb_phase7_1_5_top_integration;
         wait_state(4'd2, 20);
         accept_column(COMMAND_READ);
         check(dp_busy && !dp_cancel && !dp_done,
-              "READ operation remains active without completion");
-
-        dp_read_data = 64'h0123_4567_89AB_CDEF;
-        dp_error = 1'b0;
-        dp_done = 1'b1;
+              "READ operation remains active while CL2 data arrives");
+        sdram_model_drive = 1'b1;
+        sdram_model_dq = 16'hCDEF;
+        @(posedge clk);
+        #1;
+        check(!dp_done && dp_read_data == '0,
+              "READ does not capture before the CL2 beat-0 edge");
+        @(negedge clk);
+        sdram_model_dq = 16'hCDEF;
+        @(posedge clk);
+        #1;
+        check(dp_read_data == 64'h0000_0000_0000_CDEF,
+              "READ beat 0 is captured at CL2 in the low lane");
+        @(negedge clk);
+        sdram_model_dq = 16'h89AB;
+        @(posedge clk);
+        #1;
+        check(dp_read_data == 64'h0000_0000_89AB_CDEF,
+              "READ beat 1 is captured in order");
+        @(negedge clk);
+        sdram_model_dq = 16'h4567;
+        @(posedge clk);
+        #1;
+        check(dp_read_data == 64'h0000_4567_89AB_CDEF,
+              "READ beat 2 is captured in order");
+        @(negedge clk);
+        sdram_model_dq = 16'h0123;
+        @(posedge clk);
+        #1;
+        check(dp_done && dp_read_data == 64'h0123_4567_89AB_CDEF,
+              "READ completion follows capture of beat 3");
+        sdram_model_drive = 1'b0;
         @(posedge clk);
         #1;
         check(host_response.response_valid &&
               host_response.read_data == 64'h0123_4567_89AB_CDEF &&
               !host_response.error_status,
-              "READ completion stores exactly one response");
-        @(negedge clk);
-        dp_done = 1'b0;
+              "physical READ completion stores exactly one response");
 
         repeat (3) begin
             @(posedge clk);
@@ -233,26 +261,39 @@ module tb_phase7_1_5_top_integration;
         check(dp_busy && dp_desc_write && dp_desc_write_data == WRITE_DATA &&
               dp_desc_write_strobe == 8'hD7,
               "WRITE descriptor payload and strobe are integrated at the top");
-
-        dp_write_burst_complete = 1'b1;
-        @(posedge clk);
-        @(negedge clk);
-        dp_write_burst_complete = 1'b0;
-        dp_done = 1'b1;
-        dp_error = 1'b1;
+        check(sdram_dq === WRITE_DATA[31:16],
+              "WRITE starts with beat 0 sampled on the accepted command edge");
+        check(datapath_dqm == 2'b10,
+              "WRITE beat 1 presents its inverted byte-enable mask");
         @(posedge clk);
         #1;
-        check(host_response.response_valid && host_response.error_status,
-              "WRITE completion and error produce a host response");
-        @(negedge clk);
-        dp_done = 1'b0;
-        dp_error = 1'b0;
+        check(sdram_dq === WRITE_DATA[47:32],
+              "WRITE beat 2 follows beat 1");
+        check(datapath_dqm == 2'b10,
+              "WRITE beat 2 presents its inverted byte-enable mask");
+        @(posedge clk);
+        #1;
+        check(sdram_dq === WRITE_DATA[63:48] && datapath_dqm == 2'b00,
+              "WRITE beat 3 advances with its byte mask");
+        check(dp_write_burst_complete && dp_bank == 2'b01 &&
+              dut.dp_write_burst_bank == dp_bank,
+              "WRITE burst event uses the datapath descriptor bank");
+        @(posedge clk);
+        #1;
+        check(dp_done && sdram_dq === WRITE_DATA[63:48],
+              "WRITE done follows the final beat and holds DQ");
+        check(!dp_write_burst_complete,
+              "WRITE burst accounting event is a single pulse");
+        @(posedge clk);
+        #1;
+        check(host_response.response_valid && !host_response.error_status,
+              "physical WRITE completion produces one successful response");
 
         repeat (2) begin
             @(posedge clk);
             #1;
-            check(host_response.response_valid && host_response.error_status,
-                  "error response remains stable while stalled");
+            check(host_response.response_valid && !host_response.error_status,
+                  "successful WRITE response remains stable while stalled");
         end
         @(negedge clk);
         host_request.response_ready = 1'b1;
@@ -263,18 +304,18 @@ module tb_phase7_1_5_top_integration;
 
         @(negedge clk);
         host_request.response_ready = 1'b0;
-        dp_done = 1'b1;
+        force dut.dp_done = 1'b1;
         @(posedge clk);
         #1;
         check(dp_protocol_error,
               "illegal dp_done after no live transfer is flagged");
         @(negedge clk);
-        dp_done = 1'b0;
+        release dut.dp_done;
 
         check(sdram_dq === 'z,
-              "Phase 7.1.5 keeps the physical DQ bus undriven");
+              "idle datapath releases the physical DQ bus");
 
-        $display("PASS: Phase 7.1.5 top-level logical integration completed: %0d checks",
+        $display("PASS: Phase 7.1.5 top integration regression completed: %0d checks",
                  checks);
         $finish;
     end

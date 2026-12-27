@@ -5,9 +5,11 @@
 - Target: Micron MT48LC16M16A2FG-75-IT, x16 SDR SDRAM, four banks, 100 MHz, BL4 sequential, CL2.
 - Phases 1–6.6: the recorded regression baseline is 25,541 passing checks; see [`docs/phase6_6_baseline_report.md`](docs/phase6_6_baseline_report.md).
 - Phase 7.0: architecture review and interface contract are documented. The Phase 7.0 boundary test passes 35 checks and observes 7 physical command handshakes. It does not implement SDRAM data transfer.
-- Phase 7.1: the logical datapath interface is implemented and integrated. A 19-check top-level test, descriptor/cancellation/matching/completion unit tests, and the 35-check Phase 7.0 boundary test pass. Physical DQ transfer remains out of scope.
-- Phase 7 data path: not implemented. The current top-level DQ bus is undriven. The existing eight-cycle tRAS(max) warning lead remains unproven.
-- Phase 7.2 is blocked until separate explicit approval.
+- Phase 7.1: the logical datapath interface is implemented and integrated; see the [Phase 7.1 verification report](docs/phase7_1_verification_report.md).
+- Phase 7.2: the physical DQ/DQM datapath is integrated and functionally verified against a bounded SDRAM model. The model verifies BL4/CL2 transfers and byte-mask readback; it does not establish electrical timing closure or tRAS(max) protection.
+- Phase 7.3: dedicated standalone READ datapath verification is added. READ capture already existed in the shared Phase 7.2 engine; the 192-check test verifies CL2 timing, beat assembly, DQ ownership, patterns, and completion without duplicating RTL.
+- Phase 7.4: host response delivery reuses the scheduler's existing one-entry response register. Successful READ responses retain the captured data; WRITE and datapath-error responses return zero data. The focused response suite passes 326 checks, the bounded physical-model integration passes 759 checks, and all four Phase 6.6 testbenches pass against the current RTL.
+- Known legacy failures remain: the Phase 6 scheduler bench's WRITE-response assertion expects nonzero `dp_read_data`, contrary to the approved zero-data convention; before that correction the same bench failed at check 152 because it expected arbitration to remain idle while refresh was pending. The Phase 6.5 legacy top command-backpressure assertion also remains unresolved. No legacy assertions were changed. See the [Phase 7.2 verification report](docs/phase7_2_verification_report.md) and [Phase 7.4 verification report](docs/phase7_4_host_response_verification_report.md).
 
 ## Phase 7.0 files
 
@@ -21,6 +23,54 @@
 - [Interface audit](docs/phase7_1_interface_audit.md)
 - [Learning notes](docs/phase7_1_learning_notes.md)
 - [Verification report](docs/phase7_1_verification_report.md)
+
+## Phase 7.2 files
+
+- [Physical datapath audit and implementation outcomes](docs/phase7_2_physical_datapath_audit.md)
+- [Learning notes](docs/phase7_2_learning_notes.md)
+- [Verification report](docs/phase7_2_verification_report.md)
+
+Run the bounded SDRAM model integration test from this project directory in
+Windows PowerShell:
+
+```powershell
+.\sim\scripts\run_phase7_2_top_integration.ps1
+```
+
+The runner writes compile and simulation logs under `sim/logs/`. The
+integration model is a functional test aid, not a full Micron timing model or
+an electrical sign-off environment.
+
+## Phase 7.3 READ verification
+
+- [Audit](docs/phase7_3_read_datapath_audit.md)
+- [Learning notes](docs/phase7_3_read_datapath_learning_notes.md)
+- [Verification report](docs/phase7_3_read_datapath_verification_report.md)
+
+Run the standalone READ datapath test from the project directory in Windows
+PowerShell:
+
+```powershell
+.\sim\scripts\run_phase7_3_read_datapath.ps1
+```
+
+## Phase 7.4 host response
+
+- [Audit and architecture](docs/phase7_4_host_response_audit.md)
+- [Learning notes](docs/phase7_4_host_response_learning_notes.md)
+- [Verification report](docs/phase7_4_host_response_verification_report.md)
+
+Run the focused scheduler response-protocol suite from the project directory
+in Windows PowerShell:
+
+```powershell
+.\sim\scripts\run_phase7_4_host_response.ps1
+```
+
+The bounded physical-model integration is also rerun with WRITE-response
+zero-data assertions by
+`.\sim\scripts\run_phase7_2_top_integration.ps1`. Neither Phase 7.4 test
+uses waveform verification or generates a VCD.
 
 ## Run the Phase 7.0 boundary test
 

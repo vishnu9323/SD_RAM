@@ -22,6 +22,7 @@ $sources = @(
     (Join-Path $projectRoot "rtl\controller\sdram_command_approval_policy.sv"),
     (Join-Path $projectRoot "rtl\controller\sdram_command_output_stage.sv"),
     (Join-Path $projectRoot "rtl\datapath\sdram_datapath_descriptor.sv"),
+    (Join-Path $projectRoot "rtl\datapath\sdram_datapath.sv"),
     (Join-Path $projectRoot "rtl\controller\sdram_controller_top.sv"),
     (Join-Path $projectRoot "tb\integration\tb_phase7_1_5_top_integration.sv")
 )
@@ -86,9 +87,9 @@ $simulationText = Get-Content -LiteralPath $simulationLog -Raw
 if ($simulationText -match "(?im)^\s*(FAIL:|FATAL:)") {
     throw "Phase 7.1.5 testbench reported a failure. See $simulationLog"
 }
-if ($simulationText -notmatch "PASS: Phase 7\.1\.5 top-level logical integration completed") {
+if ($simulationText -notmatch "PASS: Phase 7\.1\.5 top integration regression completed") {
     throw "Phase 7.1.5 testbench did not report PASS. See $simulationLog"
 }
-Write-Output "PASS: Phase 7.1.5 top-level logical integration test completed."
+Write-Output "PASS: Phase 7.1.5 top integration regression completed."
 Write-Output "  Compile: $compileLog"
 Write-Output "  Simulation: $simulationLog"

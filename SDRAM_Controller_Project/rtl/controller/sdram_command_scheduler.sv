@@ -643,7 +643,10 @@ module sdram_command_scheduler (
                         response_valid_reg <= 1'b1;
                         state <= SCH_ARBITRATE;
                     end else if (dp_completion_valid) begin
-                        response_data <= dp_read_data;
+                        if (stored_host.read_not_write && !dp_error)
+                            response_data <= dp_read_data;
+                        else
+                            response_data <= '0;
                         response_error <= dp_error;
                         host_active <= 1'b0;
                         transfer_active <= 1'b0;
