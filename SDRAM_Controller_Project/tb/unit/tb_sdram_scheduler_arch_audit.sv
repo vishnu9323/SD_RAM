@@ -13,6 +13,7 @@ module tb_sdram_scheduler_arch_audit;
     localparam integer TRAS_MAX_CYCLES_TB =
         (TRAS_MAX_NS * 1000 + TARGET_CLOCK_PERIOD_PS - 1) /
         TARGET_CLOCK_PERIOD_PS;
+    localparam integer TRAS_WARNING_LEAD_CYCLES_TB = 32;
 
     logic clk = 1'b0;
     logic reset_n;
@@ -244,12 +245,12 @@ module tb_sdram_scheduler_arch_audit;
         require(dut.tras_warning[0] === 1'b1,
                 "Phase 5 generates the tRAS warning from its real ACTIVE age");
         require(dut.tras_age_vector[13:0] ===
-                (TRAS_MAX_CYCLES_TB - 8),
-                "real tRAS warning is asserted eight cycles before the maximum");
+                (TRAS_MAX_CYCLES_TB - 32),
+                "real tRAS warning is asserted thirty-two cycles before the maximum");
         require(scheduler_state === SCH_DP_WAIT && dut.bank_active_vector[0],
                 "scheduler does not interrupt a datapath stall at the warning");
 
-        repeat (12) tick();
+        repeat (TRAS_WARNING_LEAD_CYCLES_TB + 1) tick();
         require(dut.tras_deadline[0] === 1'b1 &&
                 scheduler_state === SCH_DP_WAIT && dut.bank_active_vector[0],
                 "an unbounded datapath stall can pass tRAS maximum without unsafe PRECHARGE");
@@ -312,7 +313,7 @@ module tb_sdram_scheduler_arch_audit;
                 "host consumes the preserved response exactly once after maintenance");
 
         $display("PASS: Phase 6 scheduler architectural audit tests completed: %0d checks, 16 reset states, real tRAS warning age %0d, deadline stall covered",
-                 check_count, TRAS_MAX_CYCLES_TB - 8);
+                 check_count, TRAS_MAX_CYCLES_TB - 32);
         $finish;
     end
 

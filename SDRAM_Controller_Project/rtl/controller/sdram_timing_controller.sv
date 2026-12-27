@@ -41,9 +41,9 @@ module sdram_timing_controller (
     localparam int unsigned TRAS_MAX_AGE_WIDTH = 14;
     localparam int unsigned TRAS_MAX_CYCLES =
         (TRAS_MAX_NS * 1000 + TARGET_CLOCK_PERIOD_PS - 1) / TARGET_CLOCK_PERIOD_PS;
-    // Candidate warning lead only. This is NOT a guaranteed safety margin:
-    // the external datapath has no bounded-start/completion contract yet.
-    localparam int unsigned TRAS_WARNING_LEAD_CYCLES = 8;
+    // Sized for the integrated top's fixed datapath, policy grants, and
+    // zero-backpressure command stage; generic scheduler inputs remain unbounded.
+    localparam int unsigned TRAS_WARNING_LEAD_CYCLES = 32;
     localparam int unsigned TRAS_WARNING_CYCLES =
         (TRAS_MAX_CYCLES > TRAS_WARNING_LEAD_CYCLES)
             ? TRAS_MAX_CYCLES - TRAS_WARNING_LEAD_CYCLES

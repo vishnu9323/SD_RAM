@@ -455,9 +455,6 @@ module sdram_command_scheduler (
                         pending_address <= init_address;
                         pending_action <= ACTION_INIT;
                         state <= SCH_COMMAND_PRESENT;
-                    end else if (refresh_pending || refresh_request_accept) begin
-                        scan_bank <= '0;
-                        state <= SCH_REFRESH_PRE_QUERY;
                     end else if ((tras_warning != '0) || (tras_deadline != '0)) begin
                         tras_bank <= '0;
                         if (tras_deadline != '0) begin
@@ -474,6 +471,9 @@ module sdram_command_scheduler (
                                     tras_bank <= bank_index[SDRAM_BANK_ADDR_WIDTH-1:0];
                         end
                         state <= SCH_TRAS_PRE_QUERY;
+                    end else if (refresh_pending || refresh_request_accept) begin
+                        scan_bank <= '0;
+                        state <= SCH_REFRESH_PRE_QUERY;
                     end else if (host_active) begin
                         state <= SCH_HOST_CLASSIFY;
                     end else if (host_request.request_valid &&
@@ -566,7 +566,9 @@ module sdram_command_scheduler (
                 end
 
                 SCH_HOST_PRE_QUERY: begin
-                    if (host_timing_approved && timing_query_valid &&
+                    if (maintenance_preempt) begin
+                        state <= SCH_ARBITRATE;
+                    end else if (host_timing_approved && timing_query_valid &&
                         timing_command_allowed) begin
                         pending_command <= timing_proposed_command;
                         pending_bank <= timing_proposed_bank;
@@ -577,7 +579,9 @@ module sdram_command_scheduler (
                 end
 
                 SCH_HOST_ACTIVE_QUERY: begin
-                    if (host_timing_approved && timing_query_valid &&
+                    if (maintenance_preempt) begin
+                        state <= SCH_ARBITRATE;
+                    end else if (host_timing_approved && timing_query_valid &&
                         timing_command_allowed) begin
                         pending_command <= timing_proposed_command;
                         pending_bank <= timing_proposed_bank;
@@ -594,7 +598,9 @@ module sdram_command_scheduler (
                 end
 
                 SCH_HOST_COLUMN_QUERY: begin
-                    if (host_timing_approved && timing_query_valid &&
+                    if (maintenance_preempt) begin
+                        state <= SCH_ARBITRATE;
+                    end else if (host_timing_approved && timing_query_valid &&
                         timing_command_allowed) begin
                         pending_command <= timing_proposed_command;
                         pending_bank <= timing_proposed_bank;
@@ -662,7 +668,9 @@ module sdram_command_scheduler (
                 end
 
                 SCH_REFRESH_PRE_QUERY: begin
-                    if (maintenance_timing_approved && timing_query_valid &&
+                    if ((tras_warning != '0) || (tras_deadline != '0)) begin
+                        state <= SCH_ARBITRATE;
+                    end else if (maintenance_timing_approved && timing_query_valid &&
                         timing_command_allowed) begin
                         pending_command <= timing_proposed_command;
                         pending_bank <= timing_proposed_bank;
@@ -677,7 +685,9 @@ module sdram_command_scheduler (
                 end
 
                 SCH_REFRESH_BANK_SCAN: begin
-                    if (!bank_active_vector[scan_bank]) begin
+                    if ((tras_warning != '0) || (tras_deadline != '0)) begin
+                        state <= SCH_ARBITRATE;
+                    end else if (!bank_active_vector[scan_bank]) begin
                         if (scan_bank == SDRAM_BANK_COUNT-1) begin
                             scan_bank <= '0;
                             state <= SCH_REFRESH_PRE_QUERY;
