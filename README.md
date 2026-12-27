@@ -2,27 +2,6 @@
 
 Simulation-focused RTL for a Micron MT48LC16M16A2FG-75-IT x16 SDR SDRAM, with self-checking Icarus Verilog tests.
 
-## Table of Contents
-
-1. [Project Title](#1-project-title)
-2. [Project Overview](#2-project-overview)
-3. [Key Features](#3-key-features)
-4. [Target SDRAM Specifications](#4-target-sdram-specifications)
-5. [System Architecture](#5-system-architecture)
-6. [Project Directory Structure](#6-project-directory-structure)
-7. [Internal Architecture and Module Responsibilities](#7-internal-architecture-and-module-responsibilities)
-8. [SDRAM Operation](#8-sdram-operation)
-9. [Timing Parameters](#9-timing-parameters)
-10. [Host Interface and Datapath](#10-host-interface-and-datapath)
-11. [Verification and Testing](#11-verification-and-testing)
-12. [Verification Results](#12-verification-results)
-13. [Waveform Analysis](#13-waveform-analysis)
-14. [Design Limitations and Known Issues](#14-design-limitations-and-known-issues)
-15. [Future Improvements](#15-future-improvements)
-16. [Learning Outcomes](#16-learning-outcomes)
-17. [Tools and Technologies](#17-tools-and-technologies)
-18. [Author and Contribution](#18-author-and-contribution)
-
 ## 1. Project Title
 
 **SDRAM Controller with SystemVerilog** is a single-device SDR SDRAM controller and verification project. Its current scope is RTL simulation; it is not presented as a synthesized or hardware-validated product.
