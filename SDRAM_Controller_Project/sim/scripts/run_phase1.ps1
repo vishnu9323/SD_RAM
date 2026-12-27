@@ -5,9 +5,9 @@ $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $projectRoot = (Resolve-Path (Join-Path $scriptDir "..\..")).Path
 $logDir = Join-Path $projectRoot "sim\logs"
 $buildDir = Join-Path $projectRoot "sim\icarus"
+$waveDir = Join-Path $projectRoot "sim\waveforms"
 
-New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
+New-Item -ItemType Directory -Force -Path $logDir, $buildDir, $waveDir | Out-Null
 
 $timingPackage = Join-Path $projectRoot "rtl\common\sdram_timing_pkg.sv"
 $sdramPackage = Join-Path $projectRoot "rtl\common\sdram_pkg.sv"
@@ -15,6 +15,7 @@ $smokeTest = Join-Path $projectRoot "tb\common\tb_package_smoke.sv"
 $compileOutput = Join-Path $buildDir "phase1_package_smoke.vvp"
 $compileLog = Join-Path $logDir "phase1_compile.log"
 $simulationLog = Join-Path $logDir "phase1_simulation.log"
+$waveform = Join-Path $waveDir "phase1_package_smoke.vcd"
 
 $requiredFiles = @($timingPackage, $sdramPackage, $smokeTest)
 foreach ($file in $requiredFiles) {
@@ -49,12 +50,28 @@ if ($compileExit -ne 0) {
     exit $compileExit
 }
 
-& $vvp.Source $compileOutput *>&1 | Out-File -FilePath $simulationLog -Encoding ascii
-$simulationExit = $LASTEXITCODE
+if (Test-Path -LiteralPath $waveform) {
+    Remove-Item -LiteralPath $waveform -Force
+}
+
+Push-Location $projectRoot
+try {
+    & $vvp.Source $compileOutput *>&1 |
+        Out-File -FilePath $simulationLog -Encoding ascii
+    $simulationExit = $LASTEXITCODE
+} finally {
+    Pop-Location
+}
 if ($simulationExit -ne 0) {
     Write-Error "Package smoke simulation failed with exit status $simulationExit"
     exit $simulationExit
 }
+if (-not (Test-Path -LiteralPath $waveform -PathType Leaf) -or
+    (Get-Item -LiteralPath $waveform).Length -eq 0) {
+    Write-Error "Package smoke simulation completed without a non-empty waveform: $waveform"
+    exit 3
+}
 
 Write-Output "PASS: Package smoke simulation completed successfully"
+Write-Output "Waveform: $waveform"
 exit 0

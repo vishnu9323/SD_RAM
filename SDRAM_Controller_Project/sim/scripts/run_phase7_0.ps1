@@ -22,6 +22,8 @@ $sources = @(
     (Join-Path $projectRoot "rtl\controller\sdram_periodic_refresh_controller.sv"),
     (Join-Path $projectRoot "rtl\controller\sdram_command_approval_policy.sv"),
     (Join-Path $projectRoot "rtl\controller\sdram_command_output_stage.sv"),
+    (Join-Path $projectRoot "rtl\datapath\sdram_datapath_descriptor.sv"),
+    (Join-Path $projectRoot "rtl\datapath\sdram_datapath.sv"),
     (Join-Path $projectRoot "rtl\controller\sdram_controller_top.sv"),
     (Join-Path $projectRoot "tb\integration\tb_phase7_0_architecture_audit.sv")
 )
@@ -89,7 +91,7 @@ if ($simulationText -match "(?im)^\s*(FAIL:|FATAL:)") {
     throw "Phase 7.0 audit testbench reported a failure. See $simulationLog"
 }
 $passMatch = [regex]::Match($simulationText,
-    "PASS: Phase 7\.0 interface audit completed: (\d+) checks, (\d+) physical commands")
+    "PASS: Phase 7\.0/7\.2 datapath integration audit completed: (\d+) checks, (\d+) physical commands")
 if (-not $passMatch.Success) {
     throw "Phase 7.0 audit testbench did not report PASS. See $simulationLog"
 }

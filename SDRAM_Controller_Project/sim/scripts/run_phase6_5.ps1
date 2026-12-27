@@ -6,6 +6,7 @@ param(
 $ErrorActionPreference = "Stop"
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $projectRoot = (Resolve-Path (Join-Path $scriptDir "..\..")).Path
+Set-Location -LiteralPath $projectRoot
 
 $logDir = Join-Path $projectRoot "sim\logs"
 $buildDir = Join-Path $projectRoot "sim\icarus"
@@ -66,6 +67,7 @@ if ($compileExit -ne 0) {
 $processInfo = New-Object System.Diagnostics.ProcessStartInfo
 $processInfo.FileName = $vvp.Source
 $processInfo.Arguments = '"' + $vvpOutput + '"'
+$processInfo.WorkingDirectory = $projectRoot
 $processInfo.UseShellExecute = $false
 $processInfo.CreateNoWindow = $true
 $processInfo.RedirectStandardOutput = $true

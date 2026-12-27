@@ -34,6 +34,8 @@ module tb_phase7_0_architecture_audit;
     logic [1:0] datapath_dqm;
     logic [1:0] sdram_dqm;
     tri [SDRAM_DATA_WIDTH-1:0] sdram_dq;
+    logic sdram_model_drive = 1'b0;
+    logic [SDRAM_DATA_WIDTH-1:0] sdram_model_dq = '0;
 
     logic dp_start_valid;
     logic dp_start_ready;
@@ -58,6 +60,7 @@ module tb_phase7_0_architecture_audit;
     integer check_count = 0;
     integer accepted_command_count = 0;
     integer accepted_column_count = 0;
+    integer write_event_count = 0;
     integer saved_command_count;
 
     localparam logic [3:0] SCH_DP_START = 4'd6;
@@ -69,15 +72,9 @@ module tb_phase7_0_architecture_audit;
         64'hA55A_0123_4567_89AB;
 
     always #5 clk = ~clk;
-
-    always @(posedge clk or negedge reset_n) begin
-        if (!reset_n)
-            dp_busy <= 1'b0;
-        else if (dp_done)
-            dp_busy <= 1'b0;
-        else if (dp_start_valid && dp_start_ready)
-            dp_busy <= 1'b1;
-    end
+    assign sdram_dq = sdram_model_drive
+        ? sdram_model_dq
+        : {SDRAM_DATA_WIDTH{1'bz}};
 
     sdram_controller_top #(
         .INIT_POWERUP_DELAY_CYCLES(8)
@@ -142,6 +139,11 @@ module tb_phase7_0_architecture_audit;
         end
     end
 
+    always @(posedge clk) begin
+        if (reset_n && dp_write_burst_complete)
+            write_event_count <= write_event_count + 1;
+    end
+
     task automatic check(input logic condition, input string message);
         begin
             check_count = check_count + 1;
@@ -195,18 +197,13 @@ module tb_phase7_0_architecture_audit;
     initial begin
         host_request = '0;
         host_request.response_ready = 1'b0;
-        datapath_dqm = 2'b00;
         dp_start_ready = 1'b0;
-        dp_done = 1'b0;
-        dp_read_data = '0;
-        dp_error = 1'b0;
-        dp_write_burst_complete = 1'b0;
 
         #1;
         check(!host_response.request_ready && !cke,
               "reset blocks host admission and keeps CKE low");
         check(sdram_dq === {SDRAM_DATA_WIDTH{1'bz}},
-              "existing top does not drive the SDRAM DQ bus");
+              "idle top releases the SDRAM DQ bus");
         repeat (3) @(posedge clk);
         @(negedge clk);
         reset_n = 1'b1;
@@ -231,26 +228,44 @@ module tb_phase7_0_architecture_audit;
                   scheduler_state == SCH_DP_WAIT && !dp_is_write,
                   "accepted READ command fires the pre-armed descriptor exactly once");
         end
-        repeat (3) begin
-            @(posedge clk);
-            #1;
-            check(dp_busy && !host_response.response_valid,
-                  "active descriptor holds the operation and withholds response");
-            check(sdram_dq === {SDRAM_DATA_WIDTH{1'bz}},
-                  "READ data capture and DQ logic are not implemented in this top");
-        end
-        repeat (2) @(posedge clk);
+        sdram_model_drive = 1'b1;
+        sdram_model_dq = 16'hCDEF;
+        @(posedge clk);
+        #1;
+        check(dp_busy && !host_response.response_valid && dp_read_data == '0,
+              "READ waits through the first CL2 cycle without capture");
         @(negedge clk);
-        dp_read_data = 64'h0123_4567_89AB_CDEF;
-        dp_done = 1'b1;
+        sdram_model_dq = 16'hCDEF;
+        @(posedge clk);
+        #1;
+        check(dp_read_data == 64'h0000_0000_0000_CDEF,
+              "READ beat 0 is captured at n+2");
+        @(negedge clk);
+        sdram_model_dq = 16'h89AB;
+        @(posedge clk);
+        #1;
+        check(dp_read_data == 64'h0000_0000_89AB_CDEF,
+              "READ beat 1 is assembled in the next lane");
+        @(negedge clk);
+        sdram_model_dq = 16'h4567;
+        @(posedge clk);
+        #1;
+        check(dp_read_data == 64'h0000_4567_89AB_CDEF,
+              "READ beat 2 is assembled in the next lane");
+        @(negedge clk);
+        sdram_model_dq = 16'h0123;
+        @(posedge clk);
+        #1;
+        check(dp_done && dp_read_data == 64'h0123_4567_89AB_CDEF,
+              "READ completion follows beat 3 at n+5");
+        sdram_model_drive = 1'b0;
         @(posedge clk);
         #1;
         check(scheduler_state == 4'd0 && host_response.response_valid,
-              "external dp_done creates a response without parking arbitration");
-        check(host_response.read_data == dp_read_data && !host_response.error_status,
-              "external READ data passes through unchanged");
-        @(negedge clk);
-        dp_done = 1'b0;
+              "physical READ completion creates one host response");
+        check(host_response.read_data == 64'h0123_4567_89AB_CDEF &&
+              !host_response.error_status,
+              "captured READ result reaches the host response");
         repeat (2) begin
             @(posedge clk);
             #1;
@@ -272,40 +287,40 @@ module tb_phase7_0_architecture_audit;
         check(scheduler_state == SCH_DP_WAIT && dp_busy && dp_is_write,
               "accepted WRITE command fires its pre-armed descriptor");
         check(dp_write_data == TEST_WRITE_DATA && dp_write_strobe == 8'hD7,
-              "host WRITE payload and byte strobe reach the external datapath boundary");
+              "host WRITE payload and byte strobe reach the physical datapath");
         check(dp_bank == 2'b00 && dp_column == 9'h004,
               "decoded WRITE bank and column are preserved");
-        repeat (2) begin
-            @(posedge clk);
-            #1;
-            check(dp_busy && dp_write_data == TEST_WRITE_DATA &&
-                  dp_write_strobe == 8'hD7,
-                  "WRITE descriptor fields remain stable while the operation is active");
-            check(sdram_dq === {SDRAM_DATA_WIDTH{1'bz}},
-                  "WRITE serialization and DQ drive are not implemented in this top");
-        end
-        repeat (2) @(posedge clk);
-        @(negedge clk);
-        dp_write_burst_complete = 1'b1;
-        @(posedge clk);
-        @(negedge clk);
-        dp_write_burst_complete = 1'b0;
-        dp_done = 1'b1;
-        dp_error = 1'b1;
+        check(sdram_dq === TEST_WRITE_DATA[31:16],
+              "WRITE beat 0 is sampled on the accepted command edge");
         @(posedge clk);
         #1;
-        check(host_response.response_valid && host_response.error_status,
-              "external WRITE completion and error are reflected in the response");
-        @(negedge clk);
-        dp_done = 1'b0;
-        dp_error = 1'b0;
+        check(dp_busy && dp_write_data == TEST_WRITE_DATA &&
+              sdram_dq === TEST_WRITE_DATA[47:32],
+              "WRITE descriptor remains stable through beat 1");
+        @(posedge clk);
+        #1;
+        check(sdram_dq === TEST_WRITE_DATA[63:48] &&
+              dp_write_burst_complete && dp_bank == 2'b00 &&
+              dut.dp_write_burst_bank == dp_bank,
+              "WRITE beat 3 produces a bank-matched Phase 5 event");
+        @(posedge clk);
+        #1;
+        check(dp_done && !dp_write_burst_complete &&
+              sdram_dq === TEST_WRITE_DATA[63:48],
+              "WRITE completion follows the final beat and holds DQ");
+        @(posedge clk);
+        #1;
+        check(host_response.response_valid && !host_response.error_status,
+              "physical WRITE completion produces a successful response");
         host_request.response_ready = 1'b1;
         @(posedge clk);
         #1;
         check(!host_response.response_valid,
               "WRITE response is consumed exactly once");
 
-        $display("PASS: Phase 7.0 interface audit completed: %0d checks, %0d physical commands; DQ remains undriven",
+        check(write_event_count == 1,
+              "exactly one WRITE accounting event was sampled");
+        $display("PASS: Phase 7.0/7.2 datapath integration audit completed: %0d checks, %0d physical commands",
                  check_count, accepted_command_count);
         $finish;
     end

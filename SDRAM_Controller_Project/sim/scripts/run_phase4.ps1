@@ -17,6 +17,7 @@ $testbench = Join-Path $projectRoot "tb\bank_management\tb_sdram_bank_manager.sv
 $vvpOutput = Join-Path $buildDir "phase4_bank_manager.vvp"
 $compileLog = Join-Path $logDir "phase4_compile.log"
 $simulationLog = Join-Path $logDir "phase4_simulation.log"
+$waveform = Join-Path $waveDir "phase4_bank_manager.vcd"
 
 foreach ($file in @($package, $bankManager, $testbench)) {
     if (-not (Test-Path -LiteralPath $file)) {
@@ -55,6 +56,10 @@ try {
         exit $compileExit
     }
 
+    if (Test-Path -LiteralPath $waveform) {
+        Remove-Item -LiteralPath $waveform -Force
+    }
+
     & $vvp.Source $vvpOutput *>&1 |
         Out-File -FilePath $simulationLog -Encoding ascii
     $simulationExit = $LASTEXITCODE
@@ -66,5 +71,12 @@ try {
     Pop-Location
 }
 
+if (-not (Test-Path -LiteralPath $waveform -PathType Leaf) -or
+    (Get-Item -LiteralPath $waveform).Length -eq 0) {
+    Write-Error "Bank manager simulation completed without a non-empty waveform: $waveform"
+    exit 3
+}
+
 Write-Output "PASS: Bank manager simulation completed successfully"
+Write-Output "Waveform: $waveform"
 exit 0

@@ -17,6 +17,7 @@ $testbench = Join-Path $projectRoot "tb\frontend\tb_sdram_address_decoder.sv"
 $vvpOutput = Join-Path $buildDir "phase3_address_decoder.vvp"
 $compileLog = Join-Path $logDir "phase3_compile.log"
 $simulationLog = Join-Path $logDir "phase3_simulation.log"
+$waveform = Join-Path $waveDir "phase3_address_decoder.vcd"
 
 foreach ($file in @($package, $decoder, $testbench)) {
     if (-not (Test-Path -LiteralPath $file)) {
@@ -55,6 +56,10 @@ try {
         exit $compileExit
     }
 
+    if (Test-Path -LiteralPath $waveform) {
+        Remove-Item -LiteralPath $waveform -Force
+    }
+
     & $vvp.Source $vvpOutput *>&1 |
         Out-File -FilePath $simulationLog -Encoding ascii
     $simulationExit = $LASTEXITCODE
@@ -66,5 +71,12 @@ try {
     Pop-Location
 }
 
+if (-not (Test-Path -LiteralPath $waveform -PathType Leaf) -or
+    (Get-Item -LiteralPath $waveform).Length -eq 0) {
+    Write-Error "Address decoder simulation completed without a non-empty waveform: $waveform"
+    exit 3
+}
+
 Write-Output "PASS: Address decoder simulation completed successfully"
+Write-Output "Waveform: $waveform"
 exit 0

@@ -31,6 +31,9 @@ module tb_package_smoke;
         logic [7:0] strobe_pattern;
         logic [12:0] mode_register_value;
 
+        $dumpfile("sim/waveforms/phase1_package_smoke.vcd");
+        $dumpvars(0, tb_package_smoke);
+
         check(SDRAM_DATA_WIDTH == 16, "SDRAM data width");
         check(SDRAM_BANK_COUNT == 4, "SDRAM bank count");
         check(SDRAM_BANK_ADDR_WIDTH == 2, "bank address width");
@@ -152,4 +155,5 @@ module tb_package_smoke;
             $fatal(1, "PACKAGE_SMOKE_TEST_FAILED");
         end
     end
+
 endmodule

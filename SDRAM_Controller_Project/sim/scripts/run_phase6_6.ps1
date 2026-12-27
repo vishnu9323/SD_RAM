@@ -31,6 +31,8 @@ $topSources = $rtlBase + @(
     (Join-Path $projectRoot "rtl\controller\sdram_periodic_refresh_controller.sv"),
     (Join-Path $projectRoot "rtl\controller\sdram_command_approval_policy.sv"),
     (Join-Path $projectRoot "rtl\controller\sdram_command_output_stage.sv"),
+    (Join-Path $projectRoot "rtl\datapath\sdram_datapath_descriptor.sv"),
+    (Join-Path $projectRoot "rtl\datapath\sdram_datapath.sv"),
     (Join-Path $projectRoot "rtl\controller\sdram_controller_top.sv")
 )
 
@@ -111,6 +113,7 @@ foreach ($run in $runs) {
     $processInfo = New-Object System.Diagnostics.ProcessStartInfo
     $processInfo.FileName = $vvp.Source
     $processInfo.Arguments = '"' + $vvpOutput + '"'
+    $processInfo.WorkingDirectory = $projectRoot
     $processInfo.UseShellExecute = $false
     $processInfo.CreateNoWindow = $true
     $processInfo.RedirectStandardOutput = $true
