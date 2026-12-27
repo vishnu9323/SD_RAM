@@ -244,4 +244,9 @@ module tb_sdram_datapath_write_serializer;
         $finish;
     end
 
+    initial begin
+        $dumpfile("sim/waveforms/phase7_2_2_write.vcd");
+        $dumpvars(0, tb_sdram_datapath_write_serializer);
+    end
+
 endmodule

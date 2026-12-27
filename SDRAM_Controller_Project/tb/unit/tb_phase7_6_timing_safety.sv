@@ -530,4 +530,9 @@ module tb_phase7_6_timing_safety;
         $display("FAIL: Phase 7.6 timing safety testbench timeout");
         $fatal(1, "PHASE7_6_TIMING_SAFETY_TIMEOUT");
     end
+
+    initial begin
+        $dumpfile("sim/waveforms/phase7_6_timing_safety.vcd");
+        $dumpvars(0, tb_phase7_6_timing_safety);
+    end
 endmodule

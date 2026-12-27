@@ -325,4 +325,9 @@ module tb_phase7_1_5_top_integration;
         $display("FAIL: Phase 7.1.5 top integration timeout");
         $fatal(1);
     end
+
+    initial begin
+        $dumpfile("sim/waveforms/phase7_1_5_top.vcd");
+        $dumpvars(0, tb_phase7_1_5_top_integration);
+    end
 endmodule

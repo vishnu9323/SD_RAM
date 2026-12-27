@@ -10,7 +10,8 @@ Set-Location -LiteralPath $projectRoot
 
 $logDir = Join-Path $projectRoot "sim\logs"
 $buildDir = Join-Path $projectRoot "sim\icarus"
-New-Item -ItemType Directory -Force -Path $logDir, $buildDir | Out-Null
+$waveDir = Join-Path $projectRoot "sim\waveforms"
+New-Item -ItemType Directory -Force -Path $logDir, $buildDir, $waveDir | Out-Null
 
 $sources = @(
     (Join-Path $projectRoot "rtl\common\sdram_pkg.sv"),
@@ -25,6 +26,7 @@ $sources = @(
 $compileLog = Join-Path $logDir "phase7_6_timing_safety_compile.log"
 $simulationLog = Join-Path $logDir "phase7_6_timing_safety_simulation.log"
 $vvpOutput = Join-Path $buildDir "phase7_6_timing_safety.vvp"
+$waveform = Join-Path $waveDir "phase7_6_timing_safety.vcd"
 $iverilog = Get-Command iverilog -ErrorAction SilentlyContinue
 $vvp = Get-Command vvp -ErrorAction SilentlyContinue
 if (-not $iverilog -or -not $vvp) {
@@ -82,9 +84,13 @@ $passMatch = [regex]::Match($simulationText,
 if (-not $passMatch.Success -or [int]$passMatch.Groups[1].Value -lt 1) {
     throw "Phase 7.6 testbench did not report a PASS count. See $simulationLog"
 }
+if (-not (Test-Path -LiteralPath $waveform -PathType Leaf) -or
+    (Get-Item -LiteralPath $waveform).Length -eq 0) {
+    throw "Phase 7.6 testbench completed without a non-empty waveform: $waveform"
+}
 
 Write-Output "PASS: Phase 7.6 timing safety completed with $($passMatch.Groups[1].Value) checks."
 Write-Output "  Compile: $compileLog"
 Write-Output "  Simulation: $simulationLog"
-Write-Output "  No waveform was generated."
+Write-Output "  Waveform: $waveform"
 exit 0

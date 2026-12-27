@@ -167,4 +167,9 @@ module tb_sdram_datapath_command_matching;
         $fatal(1);
     end
 
+    initial begin
+        $dumpfile("sim/waveforms/phase7_1_3_matching.vcd");
+        $dumpvars(0, tb_sdram_datapath_command_matching);
+    end
+
 endmodule

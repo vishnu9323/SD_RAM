@@ -285,4 +285,9 @@ module tb_phase7_2_4_event_integration;
         $fatal(1);
     end
 
+    initial begin
+        $dumpfile("sim/waveforms/phase7_2_4_event.vcd");
+        $dumpvars(0, tb_phase7_2_4_event_integration);
+    end
+
 endmodule

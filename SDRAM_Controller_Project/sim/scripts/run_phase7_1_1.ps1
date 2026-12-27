@@ -20,6 +20,7 @@ $compileLog = Join-Path $logDir "phase7_1_1_descriptor_compile.log"
 $simulationLog = Join-Path $logDir "phase7_1_1_descriptor_simulation.log"
 $stderrLog = Join-Path $logDir "phase7_1_1_descriptor_simulation_stderr.log"
 $vvpOutput = Join-Path $buildDir "phase7_1_1_descriptor.vvp"
+$waveform = Join-Path $waveDir "phase7_1_1_descriptor.vcd"
 
 foreach ($source in $sources) {
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
@@ -33,7 +34,7 @@ if (-not $iverilog -or -not $vvp) {
     throw "Icarus Verilog or VVP is unavailable."
 }
 
-foreach ($artifact in @($compileLog, $simulationLog, $stderrLog)) {
+foreach ($artifact in @($compileLog, $simulationLog, $stderrLog, $waveform)) {
     if (Test-Path -LiteralPath $artifact) {
         Remove-Item -LiteralPath $artifact -Force
     }
@@ -82,7 +83,12 @@ if ($simulationText -match "(?im)^\s*(FAIL:|FATAL:)") {
 if ($simulationText -notmatch "PASS: Phase 7\.1\.[12] (datapath descriptor|descriptor cancellation) tests completed") {
     throw "Phase 7.1.1/7.1.2 testbench did not report PASS. See $simulationLog"
 }
+if (-not (Test-Path -LiteralPath $waveform -PathType Leaf) -or
+    (Get-Item -LiteralPath $waveform).Length -eq 0) {
+    throw "Phase 7.1.1 testbench completed without a non-empty waveform: $waveform"
+}
 
 Write-Output "PASS: Phase 7.1.1 datapath descriptor test completed."
 Write-Output "  Compile: $compileLog"
 Write-Output "  Simulation: $simulationLog"
+Write-Output "  Waveform: $waveform"

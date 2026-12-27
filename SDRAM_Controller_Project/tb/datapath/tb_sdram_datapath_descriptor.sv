@@ -229,4 +229,9 @@ module tb_sdram_datapath_descriptor;
         $fatal(1);
     end
 
+    initial begin
+        $dumpfile("sim/waveforms/phase7_1_1_descriptor.vcd");
+        $dumpvars(0, tb_sdram_datapath_descriptor);
+    end
+
 endmodule

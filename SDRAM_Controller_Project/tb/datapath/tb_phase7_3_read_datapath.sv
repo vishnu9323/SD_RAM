@@ -310,4 +310,9 @@ module tb_phase7_3_read_datapath;
         $fatal(1);
     end
 
+    initial begin
+        $dumpfile("sim/waveforms/phase7_3_read_datapath.vcd");
+        $dumpvars(0, tb_phase7_3_read_datapath);
+    end
+
 endmodule

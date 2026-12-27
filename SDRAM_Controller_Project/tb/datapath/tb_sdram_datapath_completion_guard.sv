@@ -105,4 +105,9 @@ module tb_sdram_datapath_completion_guard;
         $display("FAIL: Phase 7.1.4 completion test timeout");
         $fatal(1);
     end
+
+    initial begin
+        $dumpfile("sim/waveforms/phase7_1_4_completion.vcd");
+        $dumpvars(0, tb_sdram_datapath_completion_guard);
+    end
 endmodule

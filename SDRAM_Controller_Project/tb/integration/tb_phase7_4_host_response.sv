@@ -506,4 +506,9 @@ module tb_phase7_4_host_response;
         $fatal(1);
     end
 
+    initial begin
+        $dumpfile("sim/waveforms/phase7_4_host_response.vcd");
+        $dumpvars(0, tb_phase7_4_host_response);
+    end
+
 endmodule

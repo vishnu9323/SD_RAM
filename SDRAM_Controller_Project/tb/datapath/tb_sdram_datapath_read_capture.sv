@@ -195,4 +195,9 @@ module tb_sdram_datapath_read_capture;
         $finish;
     end
 
+    initial begin
+        $dumpfile("sim/waveforms/phase7_2_3_read.vcd");
+        $dumpvars(0, tb_sdram_datapath_read_capture);
+    end
+
 endmodule

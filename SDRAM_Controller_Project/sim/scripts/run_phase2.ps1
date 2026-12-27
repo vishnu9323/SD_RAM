@@ -18,6 +18,7 @@ $testbench = Join-Path $projectRoot "tb\initialization\tb_sdram_init.sv"
 $vvpOutput = Join-Path $buildDir "phase2_init.vvp"
 $compileLog = Join-Path $logDir "phase2_compile.log"
 $simulationLog = Join-Path $logDir "phase2_simulation.log"
+$waveform = Join-Path $waveDir "phase2_init.vcd"
 
 $requiredFiles = @($timingPackage, $sdramPackage, $initRtl, $testbench)
 foreach ($file in $requiredFiles) {
@@ -56,6 +57,10 @@ try {
         exit $compileExit
     }
 
+    if (Test-Path -LiteralPath $waveform) {
+        Remove-Item -LiteralPath $waveform -Force
+    }
+
     & $vvp.Source $vvpOutput *>&1 |
         Out-File -FilePath $simulationLog -Encoding ascii
     $simulationExit = $LASTEXITCODE
@@ -67,5 +72,12 @@ try {
     Pop-Location
 }
 
+if (-not (Test-Path -LiteralPath $waveform -PathType Leaf) -or
+    (Get-Item -LiteralPath $waveform).Length -eq 0) {
+    Write-Error "Phase 2 simulation completed without a non-empty waveform: $waveform"
+    exit 3
+}
+
 Write-Output "PASS: Phase 2 initialization testbench completed successfully"
+Write-Output "Waveform: $waveform"
 exit 0

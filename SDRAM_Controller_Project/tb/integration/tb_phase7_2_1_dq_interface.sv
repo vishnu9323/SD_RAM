@@ -98,4 +98,9 @@ module tb_phase7_2_1_dq_interface;
         $finish;
     end
 
+    initial begin
+        $dumpfile("sim/waveforms/phase7_2_1_dq.vcd");
+        $dumpvars(0, tb_phase7_2_1_dq_interface);
+    end
+
 endmodule

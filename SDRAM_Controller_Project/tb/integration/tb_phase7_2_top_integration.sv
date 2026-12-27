@@ -504,6 +504,11 @@ module tb_phase7_2_top_integration;
         $fatal(1);
     end
 
+    initial begin
+        $dumpfile("sim/waveforms/phase7_2_top_integration.vcd");
+        $dumpvars(0, tb_phase7_2_top_integration);
+    end
+
 endmodule
 
 module tb_mt48lc16m16a2_model (

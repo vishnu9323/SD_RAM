@@ -8,7 +8,8 @@ $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $projectRoot = (Resolve-Path (Join-Path $scriptDir "..\..")).Path
 $logDir = Join-Path $projectRoot "sim\logs"
 $buildDir = Join-Path $projectRoot "sim\icarus"
-New-Item -ItemType Directory -Force -Path $logDir, $buildDir | Out-Null
+$waveDir = Join-Path $projectRoot "sim\waveforms"
+New-Item -ItemType Directory -Force -Path $logDir, $buildDir, $waveDir | Out-Null
 
 $sources = @(
     (Join-Path $projectRoot "rtl\common\sdram_pkg.sv"),
@@ -30,6 +31,7 @@ $compileLog = Join-Path $logDir "phase7_5_top_integration_compile.log"
 $simulationLog = Join-Path $logDir "phase7_5_top_integration_simulation.log"
 $stderrLog = Join-Path $logDir "phase7_5_top_integration_simulation_stderr.log"
 $vvpOutput = Join-Path $buildDir "phase7_5_top_integration.vvp"
+$waveform = Join-Path $waveDir "phase7_2_top_integration.vcd"
 
 foreach ($source in $sources) {
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
@@ -41,7 +43,7 @@ $vvp = Get-Command vvp -ErrorAction SilentlyContinue
 if (-not $iverilog -or -not $vvp) {
     throw "Icarus Verilog or VVP is unavailable."
 }
-foreach ($artifact in @($compileLog, $simulationLog, $stderrLog)) {
+foreach ($artifact in @($compileLog, $simulationLog, $stderrLog, $waveform)) {
     if (Test-Path -LiteralPath $artifact) {
         Remove-Item -LiteralPath $artifact -Force
     }
@@ -90,6 +92,11 @@ if ($simulationText -match "(?im)^\s*(FAIL:|FATAL:)") {
 if ($simulationText -notmatch "PASS: Phase 7\.5 complete top-level integration completed") {
     throw "Phase 7.5 top integration testbench did not report PASS. See $simulationLog"
 }
+if (-not (Test-Path -LiteralPath $waveform -PathType Leaf) -or
+    (Get-Item -LiteralPath $waveform).Length -eq 0) {
+    throw "Phase 7.5 top integration testbench completed without a non-empty waveform: $waveform"
+}
 Write-Output "PASS: Phase 7.5 complete top-level integration test completed."
 Write-Output "  Compile: $compileLog"
 Write-Output "  Simulation: $simulationLog"
+Write-Output "  Waveform: $waveform"
