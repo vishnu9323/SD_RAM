@@ -35,6 +35,12 @@ module tb_phase7_2_top_integration;
     integer accepted_write_count = 0;
     integer done_count = 0;
     integer write_event_count = 0;
+    logic [SDRAM_DATA_WIDTH-1:0] expected_memory
+        [0:3][0:15][0:31];
+    integer random_seed = 32'h1A2B3C4D;
+    integer randomized_write_count = 0;
+    integer randomized_read_count = 0;
+    integer unaligned_error_count = 0;
 
     localparam logic [HOST_ADDRESS_WIDTH-1:0] WRITE_A_ADDRESS =
         {2'b01, 13'h0007, 9'h000};
@@ -119,6 +125,84 @@ module tb_phase7_2_top_integration;
             if (condition !== 1'b1) begin
                 $display("FAIL: %s", message);
                 $fatal(1);
+            end
+        end
+    endtask
+
+    function automatic [31:0] next_random(input [31:0] state);
+        begin
+            next_random =
+                state * 32'd1664525 + 32'd1013904223;
+        end
+    endfunction
+
+    task automatic initialize_expected_memory;
+        integer bank_index;
+        integer row_index;
+        integer column_index;
+        begin
+            for (bank_index = 0; bank_index < SDRAM_BANK_COUNT;
+                 bank_index = bank_index + 1) begin
+                for (row_index = 0; row_index < 16;
+                     row_index = row_index + 1) begin
+                    for (column_index = 0; column_index < 32;
+                         column_index = column_index + 1) begin
+                        expected_memory[bank_index][row_index][column_index] =
+                            16'hA000 ^ (bank_index << 12) ^
+                            (row_index << 4) ^ column_index;
+                    end
+                end
+            end
+        end
+    endtask
+
+    task automatic update_expected_write(
+        input logic [HOST_ADDRESS_WIDTH-1:0] address,
+        input logic [HOST_WRITE_DATA_WIDTH-1:0] data,
+        input logic [HOST_WRITE_STROBE_WIDTH-1:0] strobe
+    );
+        integer bank_index;
+        integer row_index;
+        integer base_column;
+        integer beat;
+        integer target_column;
+        begin
+            bank_index = address[23:22];
+            row_index = address[21:9];
+            base_column = address[8:0];
+            for (beat = 0; beat < SDRAM_BURST_LENGTH; beat = beat + 1) begin
+                target_column =
+                    (base_column & ~3) | ((base_column + beat) & 3);
+                if (strobe[2*beat])
+                    expected_memory[bank_index][row_index][target_column][7:0] =
+                        data[16*beat +: 8];
+                if (strobe[2*beat + 1])
+                    expected_memory[bank_index][row_index][target_column][15:8] =
+                        data[16*beat + 8 +: 8];
+            end
+        end
+    endtask
+
+    task automatic build_expected_read(
+        input logic [HOST_ADDRESS_WIDTH-1:0] address,
+        output logic [HOST_READ_DATA_WIDTH-1:0] expected_data
+    );
+        integer bank_index;
+        integer row_index;
+        integer base_column;
+        integer beat;
+        integer target_column;
+        begin
+            bank_index = address[23:22];
+            row_index = address[21:9];
+            base_column = address[8:0];
+            expected_data = '0;
+            for (beat = 0; beat < SDRAM_BURST_LENGTH;
+                 beat = beat + 1) begin
+                target_column =
+                    (base_column & ~3) | ((base_column + beat) & 3);
+                expected_data[16*beat +: 16] =
+                    expected_memory[bank_index][row_index][target_column];
             end
         end
     endtask
@@ -263,12 +347,88 @@ module tb_phase7_2_top_integration;
         begin
             issue_host(1'b0, address, data, strobe);
             wait_write_response();
+            update_expected_write(address, data, strobe);
             issue_host(1'b1, address, '0, '0);
             wait_response(expected);
         end
     endtask
 
+    task automatic wait_error_response;
+        integer elapsed;
+        begin
+            elapsed = 0;
+            while (host_response.response_valid !== 1'b1 &&
+                   elapsed < 100) begin
+                elapsed = elapsed + 1;
+                @(negedge clk);
+            end
+            #1;
+            check(host_response.response_valid,
+                  "unaligned host request produces an error response");
+            check(host_response.error_status,
+                  "unaligned host request asserts error_status");
+            check(host_response.read_data == '0,
+                  "unaligned host request returns zero read data");
+            @(posedge clk);
+            #1;
+            check(!host_response.response_valid,
+                  "unaligned error response is consumed exactly once");
+        end
+    endtask
+
+    task automatic run_randomized_scoreboard_transaction(
+        input integer transaction_index
+    );
+        logic [HOST_ADDRESS_WIDTH-1:0] address;
+        logic [HOST_WRITE_DATA_WIDTH-1:0] data;
+        logic [HOST_WRITE_STROBE_WIDTH-1:0] strobe;
+        logic [HOST_READ_DATA_WIDTH-1:0] expected_data;
+        logic read_not_write;
+        begin
+            random_seed = next_random(random_seed);
+            address[23:22] = random_seed[1:0];
+            random_seed = next_random(random_seed);
+            address[21:9] = {10'd0, random_seed[2:0]};
+            random_seed = next_random(random_seed);
+            address[8:0] =
+                {4'd0, random_seed[2:0], 2'b00};
+            random_seed = next_random(random_seed);
+            data[31:0] = random_seed;
+            random_seed = next_random(random_seed);
+            data[63:32] = random_seed;
+            random_seed = next_random(random_seed);
+            strobe =
+                (random_seed[0] ? 8'hFF :
+                 random_seed[1] ? 8'hA5 :
+                 random_seed[2] ? 8'h00 :
+                                  random_seed[7:0]);
+            random_seed = next_random(random_seed);
+            read_not_write = random_seed[0];
+
+            if (read_not_write) begin
+                build_expected_read(address, expected_data);
+                issue_host(1'b1, address, '0, '0);
+                wait_response(expected_data);
+                randomized_read_count = randomized_read_count + 1;
+                check(!model_error,
+                      "randomized READ returns model-consistent data");
+            end else begin
+                issue_host(1'b0, address, data, strobe);
+                wait_write_response();
+                update_expected_write(address, data, strobe);
+                build_expected_read(address, expected_data);
+                issue_host(1'b1, address, '0, '0);
+                wait_response(expected_data);
+                randomized_write_count = randomized_write_count + 1;
+                randomized_read_count = randomized_read_count + 1;
+                check(!model_error,
+                      "randomized masked WRITE and readback remain model-consistent");
+            end
+        end
+    endtask
+
     initial begin
+        initialize_expected_memory();
         host_request.response_ready = 1'b1;
         repeat (3) @(posedge clk);
         @(negedge clk);
@@ -305,8 +465,36 @@ module tb_phase7_2_top_integration;
         check(sdram_dq === {SDRAM_DATA_WIDTH{1'bz}},
               "controller and SDRAM model release DQ after the final response");
 
+        for (integer transaction_index = 0;
+             transaction_index < 16;
+             transaction_index = transaction_index + 1) begin
+            run_randomized_scoreboard_transaction(transaction_index);
+        end
+
+        host_request.response_ready = 1'b1;
+        issue_host(1'b1, {2'b11, 13'h0008, 9'h001},
+                   '0, 8'h00);
+        wait_error_response();
+        unaligned_error_count = unaligned_error_count + 1;
+
+        issue_host(1'b0, {2'b10, 13'h000A, 9'h003},
+                   64'h0123_4567_89AB_CDEF, 8'hFF);
+        wait_error_response();
+        unaligned_error_count = unaligned_error_count + 1;
+
+        check(randomized_write_count >= 1 &&
+              randomized_read_count >= 16,
+              "randomized traffic includes masked writes and readback operations");
+        check(unaligned_error_count == 2,
+              "directed READ and WRITE unaligned requests return one error each");
+        check(!model_error,
+              "randomized scoreboard traffic and unaligned errors introduce no model protocol error");
+
         $display("PASS: Phase 7.2.6 modeled top integration tests completed: %0d checks",
                  checks);
+        $display("PASS: Phase 7.5 complete top-level integration completed: %0d checks, %0d randomized writes, %0d randomized reads, %0d unaligned errors",
+                 checks, randomized_write_count,
+                 randomized_read_count, unaligned_error_count);
         $finish;
     end
 

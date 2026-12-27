@@ -9,6 +9,7 @@
 - Phase 7.2: the physical DQ/DQM datapath is integrated and functionally verified against a bounded SDRAM model. The model verifies BL4/CL2 transfers and byte-mask readback; it does not establish electrical timing closure or tRAS(max) protection.
 - Phase 7.3: dedicated standalone READ datapath verification is added. READ capture already existed in the shared Phase 7.2 engine; the 192-check test verifies CL2 timing, beat assembly, DQ ownership, patterns, and completion without duplicating RTL.
 - Phase 7.4: host response delivery reuses the scheduler's existing one-entry response register. Successful READ responses retain the captured data; WRITE and datapath-error responses return zero data. The focused response suite passes 326 checks, the bounded physical-model integration passes 759 checks, and all four Phase 6.6 testbenches pass against the current RTL.
+- Phase 7.5: complete top-level integration coverage is documented and the bounded modeled top test includes a read-after-write memory scoreboard plus deterministic randomized traffic. The Phase 7.5 integration run passes 906 checks.
 - Known legacy failures remain: the Phase 6 scheduler bench's WRITE-response assertion expects nonzero `dp_read_data`, contrary to the approved zero-data convention; before that correction the same bench failed at check 152 because it expected arbitration to remain idle while refresh was pending. The Phase 6.5 legacy top command-backpressure assertion also remains unresolved. No legacy assertions were changed. See the [Phase 7.2 verification report](docs/phase7_2_verification_report.md) and [Phase 7.4 verification report](docs/phase7_4_host_response_verification_report.md).
 
 ## Phase 7.0 files
@@ -71,6 +72,19 @@ The bounded physical-model integration is also rerun with WRITE-response
 zero-data assertions by
 `.\sim\scripts\run_phase7_2_top_integration.ps1`. Neither Phase 7.4 test
 uses waveform verification or generates a VCD.
+
+## Phase 7.5 complete top-level integration
+
+- [Top-level integration audit](docs/phase7_5_top_level_integration_audit.md)
+- [Architecture](docs/phase7_5_architecture.md)
+- [Learning notes](docs/phase7_5_learning_notes.md)
+- [Verification report](docs/phase7_5_verification_report.md)
+
+Run the complete bounded top-level integration scoreboard:
+
+```powershell
+.\sim\scripts\run_phase7_5_top_integration.ps1
+```
 
 ## Run the Phase 7.0 boundary test
 
